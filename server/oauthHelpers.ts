@@ -99,7 +99,10 @@ function parseSanitizedUrl(raw: string | undefined): URL | null {
     const parsed = new URL(withProtocol);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
     if (isPlaceholderHost(parsed.hostname)) return null;
-    if (parsed.protocol === 'http:' && parsed.hostname.endsWith('.run.app')) {
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.ai.studio'))
+    ) {
       parsed.protocol = 'https:';
     }
     return parsed;
