@@ -92,8 +92,11 @@ function formatBrDate(isoStr: string): string {
   return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : isoStr;
 }
 
-function isTrailRun(run: Run): boolean {
-  const hasElevation = typeof run.elevationGain === 'number' && run.elevationGain >= 40;
+export function isTrailRun(run: Run): boolean {
+  const distanceKm = typeof run.distance === 'number' ? run.distance : 0;
+  const elevation = typeof run.elevationGain === 'number' ? run.elevationGain : 0;
+  const hasTrailElevation =
+    elevation >= 100 && (distanceKm > 0 ? elevation / distanceKm >= 15 : true);
   const rawType = String(run.type || '');
   const notesNormalized = String(run.notes || '')
     .toLowerCase()
@@ -102,7 +105,7 @@ function isTrailRun(run: Run): boolean {
   const hasTrailKeyword =
     rawType.toLowerCase() === 'trail' ||
     /\b(trail|trilha|montanha|serra|morro|subida|skyrun|mountain)\b/.test(notesNormalized);
-  return hasTrailKeyword || hasElevation;
+  return hasTrailKeyword || hasTrailElevation;
 }
 
 function getWorkoutTypeBadgeClass(type: TrailWorkout['type']): string {
@@ -221,7 +224,7 @@ export default function TrailModePanel({
     }
   }, [generatedPlan]);
 
-  // Filtrar corridas de Trail (palavra-chave ou tipo Trail) ou com elevação relevante (D+ >= 40m)
+  // Filtrar corridas de Trail (tipo Trail, palavra-chave ou altimetria D+ >= 100m com >= 15m/km)
   const trailRuns = useMemo(() => {
     return runs
       .filter(isTrailRun)

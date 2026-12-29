@@ -38,6 +38,7 @@ const DAY_PILL_COLORS: Record<Run['type'], string> = {
   Intervalado: 'bg-rose-100 text-rose-800 border-rose-200',
   Ritmo: 'bg-purple-100 text-purple-800 border-purple-200',
   Prova: 'bg-amber-200 text-amber-950 border-amber-400',
+  Trail: 'bg-emerald-200 text-emerald-950 border-emerald-400 font-bold',
 };
 
 const LEGEND_DOT_COLORS: Record<Run['type'], string> = {
@@ -47,6 +48,7 @@ const LEGEND_DOT_COLORS: Record<Run['type'], string> = {
   Intervalado: 'bg-rose-500',
   Ritmo: 'bg-purple-500',
   Prova: 'bg-amber-700',
+  Trail: 'bg-emerald-700',
 };
 
 function formatPaceShort(secondsPerKm: number): string {
@@ -298,9 +300,9 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
         </div>
       </div>
 
-      {/* Selected Month Summary Card */}
+      {/* Selected Month Summary Card (Unified Run + Trail) */}
       {activeSummaryGroup && (
-        <div className="bg-gradient-to-br from-blue-50/90 via-white to-slate-50 rounded-2xl border border-blue-200/70 shadow-xs p-3.5 animate-in fade-in">
+        <div className="bg-gradient-to-br from-blue-50/90 via-white to-emerald-50/50 rounded-2xl border border-blue-200/70 shadow-xs p-3.5 animate-in fade-in">
           <div className="flex items-center justify-between gap-2 mb-2.5">
             <div className="flex items-center gap-1.5 min-w-0">
               <BarChart3 className="w-4 h-4 text-blue-600 shrink-0" />
@@ -308,9 +310,17 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
                 {activeSummaryGroup.label}
               </h3>
             </div>
-            <span className="text-[10px] font-bold text-blue-700 bg-blue-100/80 px-2 py-0.5 rounded-full shrink-0">
-              {t('calendar.monthSummaryBadge', 'Resumo do mês')}
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {activeSummaryGroup.trailRunsCount > 0 && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full">
+                  <Mountain className="w-2.5 h-2.5" />
+                  {activeSummaryGroup.trailRunsCount} Trail
+                </span>
+              )}
+              <span className="text-[10px] font-bold text-blue-700 bg-blue-100/80 px-2 py-0.5 rounded-full">
+                {t('calendar.monthSummaryBadge', 'Resumo do mês')}
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -322,6 +332,14 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
                 {formatKmFull(activeSummaryGroup.totalKm, locale)}{' '}
                 <span className="text-[10px] font-bold text-slate-400">km</span>
               </span>
+              {activeSummaryGroup.totalElevationGain > 0 && (
+                <span
+                  className="block text-[9.5px] font-bold text-emerald-700 mt-0.5"
+                  title="Quilometragem equivalente ajustada (Naismith: Km + D+/100)"
+                >
+                  Eq. {formatKmCompact(activeSummaryGroup.equivalentKm, locale)} km
+                </span>
+              )}
             </div>
             <div className="bg-white/90 rounded-xl border border-slate-200/70 px-2.5 py-2">
               <span className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
@@ -331,6 +349,11 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
               <span className="text-sm font-black text-slate-900">
                 {activeSummaryGroup.runCount}
               </span>
+              {activeSummaryGroup.trailRunsCount > 0 && (
+                <span className="block text-[9.5px] font-semibold text-slate-500 mt-0.5">
+                  {activeSummaryGroup.roadRunsCount} Run · {activeSummaryGroup.trailRunsCount} Trail
+                </span>
+              )}
             </div>
             <div className="bg-white/90 rounded-xl border border-slate-200/70 px-2.5 py-2">
               <span className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
@@ -344,7 +367,7 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
             </div>
             <div className="bg-white/90 rounded-xl border border-slate-200/70 px-2.5 py-2">
               <span className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
-                <Mountain className="w-3 h-3 text-indigo-500" />
+                <Mountain className="w-3 h-3 text-emerald-600" />
                 {t('metrics.elevation', 'Altimetria D+')}
               </span>
               <span className="text-sm font-black text-slate-900">
@@ -353,6 +376,11 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
                   : '0'}{' '}
                 <span className="text-[10px] font-bold text-slate-400">m</span>
               </span>
+              {activeSummaryGroup.totalElevationGain > 0 && activeSummaryGroup.totalKm > 0 && (
+                <span className="block text-[9.5px] font-semibold text-slate-500 mt-0.5">
+                  {Math.round(activeSummaryGroup.totalElevationGain / activeSummaryGroup.totalKm)} m/km
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -420,8 +448,13 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
               const hasRuns = dayRuns.length > 0;
               const isToday = cell.dateKey === todayStr;
               const isSelected = cell.dateKey === selectedDayKey;
-              const primaryRun = dayRuns[0];
+              const primaryRun = dayRuns.find(r => r.type === 'Trail') || dayRuns[0];
               const totalDayKm = dayRuns.reduce((sum, r) => sum + r.distance, 0);
+              const totalDayElevation = Math.round(
+                dayRuns.reduce((sum, r) => sum + (r.elevationGain || 0), 0)
+              );
+              const hasTrailOrElevation =
+                dayRuns.some(r => r.type === 'Trail') || totalDayElevation >= 40;
               const pillClass = primaryRun
                 ? DAY_PILL_COLORS[primaryRun.type] || DAY_PILL_COLORS.Treino
                 : '';
@@ -433,23 +466,39 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
                     type="button"
                     onClick={() => handleDayClick(cell.dateKey!, dayRuns)}
                     title={dayRuns
-                      .map(r => `${t(`workoutTypes.${r.type}`, r.type)} • ${formatKmFull(r.distance, locale)} km`)
+                      .map(
+                        r =>
+                          `${t(`workoutTypes.${r.type}`, r.type)} • ${formatKmFull(r.distance, locale)} km${
+                            r.elevationGain && r.elevationGain > 0 ? ` • +${r.elevationGain}m D+` : ''
+                          }`
+                      )
                       .join('\n')}
-                    className={`min-h-[58px] rounded-xl p-1 border flex flex-col items-center justify-between transition-all cursor-pointer ${
+                    className={`min-h-[60px] rounded-xl p-1 border flex flex-col items-center justify-between transition-all cursor-pointer ${
                       isSelected
                         ? 'bg-blue-50 border-blue-500 ring-2 ring-blue-500/20'
                         : isToday
                           ? 'bg-blue-50/40 border-blue-400 hover:border-blue-500'
-                          : 'bg-slate-50/60 border-slate-200 hover:border-blue-300 hover:bg-blue-50/30'
+                          : primaryRun?.type === 'Trail'
+                            ? 'bg-emerald-50/50 border-emerald-200 hover:border-emerald-400 hover:bg-emerald-50'
+                            : 'bg-slate-50/60 border-slate-200 hover:border-blue-300 hover:bg-blue-50/30'
                     }`}
                   >
-                    <span
-                      className={`text-[10px] font-extrabold leading-none ${
-                        isToday ? 'text-blue-700' : 'text-slate-700'
-                      }`}
-                    >
-                      {cell.day}
-                    </span>
+                    <div className="w-full flex items-center justify-between px-0.5">
+                      <span
+                        className={`text-[10px] font-extrabold leading-none ${
+                          isToday ? 'text-blue-700' : 'text-slate-700'
+                        }`}
+                      >
+                        {cell.day}
+                      </span>
+                      {hasTrailOrElevation && (
+                        <Mountain
+                          className={`w-2.5 h-2.5 shrink-0 ${
+                            primaryRun?.type === 'Trail' ? 'text-emerald-700' : 'text-indigo-500'
+                          }`}
+                        />
+                      )}
+                    </div>
 
                     <div className="w-full flex flex-col items-center gap-0.5 mt-1">
                       <span
@@ -460,7 +509,9 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
                       <span className="text-[8px] font-bold text-slate-500 leading-none truncate max-w-full">
                         {dayRuns.length > 1
                           ? `${dayRuns.length}x`
-                          : t(`workoutTypes.${primaryRun.type}`, primaryRun.type).slice(0, 6)}
+                          : totalDayElevation >= 40
+                            ? `+${totalDayElevation}m`
+                            : t(`workoutTypes.${primaryRun.type}`, primaryRun.type).slice(0, 6)}
                       </span>
                     </div>
                   </button>
@@ -522,6 +573,13 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
                       <span className="text-xs font-extrabold text-slate-800 truncate">
                         {t(`workoutTypes.${run.type}`, run.type)}
                       </span>
+                      {(run.type === 'Trail' || (run.elevationGain && run.elevationGain >= 40)) &&
+                        run.elevationGain !== undefined &&
+                        run.elevationGain > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-1.5 py-0.5 rounded-full shrink-0">
+                            <Mountain className="w-2.5 h-2.5" />+{run.elevationGain}m
+                          </span>
+                        )}
                       {run.startTime && (
                         <span className="text-[10px] font-semibold text-slate-400">
                           {run.startTime}
@@ -544,7 +602,7 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
 
           {/* Workout Type Legend */}
           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-x-3 gap-y-1">
-            {(['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova'] as Run['type'][]).map(
+            {(['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova', 'Trail'] as Run['type'][]).map(
               type => (
                 <span
                   key={type}

@@ -16,7 +16,7 @@ const STRAVA_URL_RE = /^https:\/\/www\.strava\.com\/activities\/\d+$/;
 const STRAVA_ID_RE = /^\d{1,40}$/;
 
 const ALLOWED_PLATFORMS = new Set(['ios', 'android', 'desktop']);
-const ALLOWED_TYPES = new Set(['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova']);
+const ALLOWED_TYPES = new Set(['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova', 'Trail']);
 const ALLOWED_WEATHER = new Set(['Sol', 'Chuva', 'Vento']);
 const ALLOWED_SOURCES = new Set(['manual', 'strava_file', 'strava_api', 'gps_live']);
 

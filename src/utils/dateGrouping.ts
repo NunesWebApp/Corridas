@@ -14,9 +14,28 @@ export interface MonthGroup {
   runs: Run[];
   runCount: number;
   totalKm: number;
+  roadKm: number;
+  trailKm: number;
+  equivalentKm: number; // Naismith: totalKm + totalElevationGain / 100
   totalTimeSeconds: number;
   avgPaceSeconds: number;
-  totalElevationGain: number;
+  totalElevationGain: number; // Ganho total D+ acumulado no mês
+  trailRunsCount: number; // Total de treinos de trilha no mês
+  roadRunsCount: number; // Total de treinos de asfalto/pista no mês
+}
+
+function isTrailEntry(run: Run): boolean {
+  if (run.type === 'Trail') return true;
+  const distanceKm = typeof run.distance === 'number' ? run.distance : 0;
+  const elevation = typeof run.elevationGain === 'number' ? run.elevationGain : 0;
+  if (elevation >= 100 && (distanceKm > 0 ? elevation / distanceKm >= 15 : true)) {
+    return true;
+  }
+  const notesNormalized = String(run.notes || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return /\b(trail|trilha|montanha|serra|morro|subida|skyrun|mountain)\b/.test(notesNormalized);
 }
 
 const PT_MONTH_NAMES = [
@@ -130,6 +149,18 @@ export function groupRunsByMonth(runs: Run[], locale = 'pt-BR'): MonthGroup[] {
     const totalTimeSeconds = monthRuns.reduce((sum, r) => sum + r.timeSeconds, 0);
     const totalElevationGain = monthRuns.reduce((sum, r) => sum + (r.elevationGain || 0), 0);
     const avgPaceSeconds = totalKm > 0 ? totalTimeSeconds / totalKm : 0;
+    let trailRunsCount = 0;
+    let trailKm = 0;
+    for (const r of monthRuns) {
+      if (isTrailEntry(r)) {
+        trailRunsCount += 1;
+        trailKm += r.distance;
+      }
+    }
+    const roadRunsCount = monthRuns.length - trailRunsCount;
+    const roadKm = Math.max(0, totalKm - trailKm);
+    const roundedElevation = Math.round(totalElevationGain);
+    const equivalentKm = Number((totalKm + roundedElevation / 100).toFixed(2));
 
     return {
       yearMonth: key,
@@ -140,9 +171,14 @@ export function groupRunsByMonth(runs: Run[], locale = 'pt-BR'): MonthGroup[] {
       runs: monthRuns,
       runCount: monthRuns.length,
       totalKm: Number(totalKm.toFixed(2)),
+      roadKm: Number(roadKm.toFixed(2)),
+      trailKm: Number(trailKm.toFixed(2)),
+      equivalentKm,
       totalTimeSeconds,
       avgPaceSeconds,
-      totalElevationGain: Math.round(totalElevationGain),
+      totalElevationGain: roundedElevation,
+      trailRunsCount,
+      roadRunsCount,
     };
   });
 }

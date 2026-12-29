@@ -194,7 +194,7 @@ export interface Run {
   distance: number; // in km
   timeSeconds: number; // total time in seconds
   paceSeconds: number; // seconds per km
-  type: 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova';
+  type: 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova' | 'Trail';
   notes?: string;
   elevationGain?: number; // meters climbed (D+)
   temperature?: number; // Celsius
@@ -285,13 +285,14 @@ export interface TrainingPlan {
   createdAt?: string; // YYYY-MM-DD
 }
 
-const WORKOUT_TYPES: ('Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova')[] = [
+const WORKOUT_TYPES: ('Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova' | 'Trail')[] = [
   'Treino',
   'Leve',
   'Longão',
   'Intervalado',
   'Ritmo',
-  'Prova'
+  'Prova',
+  'Trail'
 ];
 
 const TYPE_COLORS: Record<string, { bg: string; text: string; border: string }> = {
@@ -301,6 +302,7 @@ const TYPE_COLORS: Record<string, { bg: string; text: string; border: string }> 
   'Intervalado': { bg: 'bg-rose-50', text: 'text-rose-700', border: 'border-rose-200' },
   'Ritmo': { bg: 'bg-purple-50', text: 'text-purple-700', border: 'border-purple-200' },
   'Prova': { bg: 'bg-amber-100', text: 'text-amber-900', border: 'border-amber-300' },
+  'Trail': { bg: 'bg-emerald-100', text: 'text-emerald-900', border: 'border-emerald-300' },
 };
 
 function formatDistance(km: number): string {
@@ -836,7 +838,7 @@ export default function App() {
   const [formDistance, setFormDistance] = useState('');
   const [formTime, setFormTime] = useState('');
   const [formPace, setFormPace] = useState('');
-  const [formType, setFormType] = useState<'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova'>('Treino');
+  const [formType, setFormType] = useState<'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova' | 'Trail'>('Treino');
   const [formElevation, setFormElevation] = useState('');
   const [formTemperature, setFormTemperature] = useState('');
   const [formWeather, setFormWeather] = useState<WeatherCondition | ''>('');
@@ -2299,7 +2301,7 @@ export default function App() {
   };
 
   const openAddModal = (preset?: {
-    distance: number;
+    distance?: number;
     type: any;
     targetPace?: string;
     notes?: string;
@@ -2321,11 +2323,12 @@ export default function App() {
     setFormCooldownDist('1000');
     setFormCooldownUnit('m');
     setFormCooldownTime('');
-    setFormDistance(preset ? preset.distance.toString().replace('.', ',') : '');
+    const presetDistance = typeof preset?.distance === 'number' && preset.distance > 0 ? preset.distance : 0;
+    setFormDistance(presetDistance > 0 ? presetDistance.toString().replace('.', ',') : '');
     const presetPaceSec = preset?.targetPace ? parsePaceToSeconds(preset.targetPace) : 0;
-    if (preset && preset.distance > 0 && presetPaceSec > 0) {
+    if (presetDistance > 0 && presetPaceSec > 0) {
       setFormPace(formatPaceInput(presetPaceSec));
-      setFormTime(formatTime(presetPaceSec * preset.distance));
+      setFormTime(formatTime(presetPaceSec * presetDistance));
     } else {
       setFormTime('');
       setFormPace('');
@@ -4330,9 +4333,20 @@ export default function App() {
                             <div className="min-w-0">
                               <div className="flex items-center flex-wrap gap-1.5">
                                 <span className="text-base font-extrabold text-slate-900">{formatDistance(run.distance)}</span>
-                                <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${badge.bg} ${badge.text} ${badge.border}`}>
+                                <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${badge.bg} ${badge.text} ${badge.border}`}>
+                                  {run.type === 'Trail' && <Mountain className="w-2.5 h-2.5" />}
                                   {run.type}
                                 </span>
+                                {(run.type === 'Trail' || (run.elevationGain !== undefined && run.elevationGain >= 40)) &&
+                                  run.elevationGain !== undefined &&
+                                  run.elevationGain > 0 && (
+                                    <span
+                                      className="inline-flex items-center gap-0.5 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200"
+                                      title={`Altimetria acumulada (${Math.round(run.elevationGain / Math.max(0.1, run.distance))} m/km)`}
+                                    >
+                                      <Mountain className="w-2.5 h-2.5" />+{run.elevationGain}m D+
+                                    </span>
+                                  )}
                               </div>
                               <div className="text-xs font-medium text-slate-400 flex items-center flex-wrap gap-x-2 mt-0.5">
                                 <span>{formattedDate}{run.startTime ? ` · ${run.startTime}` : ''}</span>
@@ -4543,6 +4557,15 @@ export default function App() {
                                 GAP {formatPaceInput(gapPace)}/km
                               </span>
                             )}
+                            {run.elevationGain !== undefined &&
+                              run.elevationGain >= 40 && (
+                                <span
+                                  className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full"
+                                  title="Quilometragem equivalente ajustada (Naismith: Km + D+/100)"
+                                >
+                                  Eq. {(run.distance + run.elevationGain / 100).toFixed(1).replace('.', ',')} km
+                                </span>
+                              )}
                             {isSafeStravaUrl(run.stravaUrl) && (
                               <a
                                 href={run.stravaUrl}
@@ -4724,7 +4747,7 @@ export default function App() {
             runs={runs}
             userProfile={userProfile}
             onOpenRunDetails={run => setSplitsRun(run)}
-            onNewTrailRun={() => openAddModal()}
+            onNewTrailRun={() => openAddModal({ type: 'Trail' })}
           />
         ) : (
           /* AI Coach Tab */

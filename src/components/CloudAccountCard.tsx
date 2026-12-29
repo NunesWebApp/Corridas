@@ -15,7 +15,7 @@ export interface CloudSyncedRun {
   distance: number;
   timeSeconds: number;
   paceSeconds: number;
-  type: 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova';
+  type: 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova' | 'Trail';
   notes?: string | null;
   elevationGain?: number | null;
   temperature?: number | null;

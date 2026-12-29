@@ -50,6 +50,7 @@ const WORKOUT_TYPES: Array<Run['type']> = [
   'Intervalado',
   'Ritmo',
   'Prova',
+  'Trail',
 ];
 
 function getLocalDateStr(d: Date): string {

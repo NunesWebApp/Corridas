@@ -10,7 +10,7 @@ import { registerCloudRunsRoutes } from './server/cloudRunsRoutes.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-type WorkoutType = 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova';
+type WorkoutType = 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova' | 'Trail';
 
 interface RunRecord {
   id?: string;
@@ -173,7 +173,7 @@ function sanitizeAndSortRuns(rawRuns: any[]): RunRecord[] {
       continue;
     }
 
-    const allowedTypes: WorkoutType[] = ['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova'];
+    const allowedTypes: WorkoutType[] = ['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova', 'Trail'];
     const type: WorkoutType = allowedTypes.includes(r?.type) ? r.type : 'Treino';
 
     const rawEle = Number(r?.elevationGain);
@@ -552,6 +552,7 @@ function analyzeBiometricsAndRuns(profile: any, runs: RunRecord[]) {
     Intervalado: 0,
     Ritmo: 0,
     Prova: 0,
+    Trail: 0,
   };
 
   let oldestRunMs: number | null = null;

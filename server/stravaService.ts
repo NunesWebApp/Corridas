@@ -14,7 +14,7 @@ const STRAVA_DEAUTHORIZE_URL = 'https://www.strava.com/oauth/deauthorize';
 const STRAVA_API_BASE = 'https://www.strava.com/api/v3';
 export const STRAVA_SCOPE = 'read,activity:read_all';
 
-type WorkoutType = 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova';
+export type WorkoutType = 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova' | 'Trail';
 
 export interface StravaAthleteSummary {
   id: number;
@@ -247,15 +247,22 @@ export async function getValidAccessToken(userId: string): Promise<string> {
 }
 
 function classifyWorkoutType(activity: StravaActivity, distanceKm: number): WorkoutType {
+  const isTrail =
+    activity.sport_type === 'TrailRun' ||
+    activity.type === 'TrailRun' ||
+    /\b(trail|trilha|montanha|serra|morro|skyrun|mountain)\b/i.test(activity.name || '');
+
+  if (isTrail) return 'Trail';
   if (activity.workout_type === 1) return 'Prova';
   if (activity.workout_type === 3) return 'Intervalado';
-  if (activity.workout_type === 2 || distanceKm >= 15) return 'Longão';
+  if (activity.workout_type === 2 || distanceKm >= 14) return 'Longão';
   return 'Treino';
 }
 
 function isRunActivity(activity: StravaActivity): boolean {
   return (
     activity.type === 'Run' ||
+    activity.type === 'TrailRun' ||
     activity.sport_type === 'Run' ||
     activity.sport_type === 'TrailRun'
   );
@@ -269,7 +276,7 @@ function parseLocalDateAndTime(startDateLocal?: string): { date: string; startTi
 }
 
 function mapDbRowToDto(row: RunDbRow): SyncedRunDto {
-  const allowed: WorkoutType[] = ['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova'];
+  const allowed: WorkoutType[] = ['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova', 'Trail'];
   const type = allowed.includes(row.type as WorkoutType) ? (row.type as WorkoutType) : 'Treino';
   return {
     id: row.id,
@@ -343,7 +350,7 @@ async function upsertStravaActivity(
   const stravaUrl = `https://www.strava.com/activities/${stravaActivityId}`;
   const runId = `strava-${stravaActivityId}`;
   const rawName = activity.name?.trim() || '';
-  const isStravaTrailRun = activity.sport_type === 'TrailRun';
+  const isStravaTrailRun = activity.sport_type === 'TrailRun' || activity.type === 'TrailRun';
   const notes = isStravaTrailRun
     ? rawName
       ? /\b(trail|trilha|montanha|serra|skyrun|mountain)\b/i.test(rawName)

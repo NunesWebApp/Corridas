@@ -1,7 +1,7 @@
 import FitParser from 'fit-file-parser';
 import { encodePolyline } from './gpsTracker';
 
-export type StravaWorkoutType = 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova';
+export type StravaWorkoutType = 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova' | 'Trail';
 
 export interface ImportedLap {
   distanceKm: number;
@@ -76,8 +76,20 @@ function normalizeText(value: string): string {
     .trim();
 }
 
-function inferWorkoutType(title: string, description: string, distanceKm: number): StravaWorkoutType {
+export function inferWorkoutType(
+  title: string,
+  description: string,
+  distanceKm: number,
+  sportType?: string
+): StravaWorkoutType {
+  if (sportType === 'TrailRun' || /\b(trailrun|trail\s*run)\b/i.test(sportType || '')) {
+    return 'Trail';
+  }
+
   const combined = normalizeText(`${title} ${description}`);
+  if (/\b(trail|trilha|montanha|serra|morro|skyrun|mountain)\b/.test(combined)) {
+    return 'Trail';
+  }
   if (/\b(prova|race|maratona|meia\s*maratona|corrida\s+de\s+rua|desafio|5k|10k|21k|42k)\b/.test(combined) && /prova|race|oficial/.test(combined)) {
     return 'Prova';
   }
@@ -335,8 +347,8 @@ export function parseStravaCsv(csvText: string): StravaImportResult {
     const row = rows[i];
 
     // If type column exists, filter to running activities
+    const activityType = typeIdx >= 0 ? row[typeIdx] || '' : '';
     if (typeIdx >= 0) {
-      const activityType = row[typeIdx] || '';
       if (activityType && !isRunningActivityType(activityType)) {
         skippedNonRun++;
         continue;
@@ -467,7 +479,7 @@ export function parseStravaCsv(csvText: string): StravaImportResult {
       distance: distanceKm,
       timeSeconds,
       paceSeconds,
-      type: inferWorkoutType(title, desc, distanceKm),
+      type: inferWorkoutType(title, desc, distanceKm, activityType),
       notes,
       ...(elevationGain !== undefined ? { elevationGain } : {}),
       ...(avgHr !== undefined ? { avgHr } : {}),
@@ -646,7 +658,7 @@ export function parseStravaGpx(xmlText: string, fileName = ''): StravaImportResu
       distance: distanceKm,
       timeSeconds,
       paceSeconds,
-      type: inferWorkoutType(title, desc, distanceKm),
+      type: inferWorkoutType(title, desc, distanceKm, rawType),
       notes,
       ...(roundedEle > 0 && roundedEle <= 15000 ? { elevationGain: roundedEle } : {}),
       ...(avgHr !== undefined ? { avgHr } : {}),
@@ -689,6 +701,7 @@ function inferGarminWorkoutType(
   lapCount: number
 ): StravaWorkoutType {
   const combined = normalizeText(`${title} ${subSport}`);
+  if (/\b(trail|trilha|montanha|serra|morro|skyrun|mountain)\b/.test(combined)) return 'Trail';
   if (/\b(prova|race|maratona|oficial)\b/.test(combined)) return 'Prova';
   if (/\b(interval|tiro|track|pista|fartlek|hiit)\b/.test(combined) || (lapCount >= 6 && distanceKm < 14)) {
     return 'Intervalado';

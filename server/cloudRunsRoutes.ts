@@ -16,7 +16,7 @@ import {
 const RUN_ID_RE = /^[a-zA-Z0-9_.:-]{1,100}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const START_TIME_RE = /^\d{2}:\d{2}$/;
-const ALLOWED_TYPES = new Set(['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova']);
+const ALLOWED_TYPES = new Set(['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova', 'Trail']);
 const ALLOWED_WEATHER = new Set(['Sol', 'Chuva', 'Vento']);
 const ALLOWED_SOURCES = new Set(['manual', 'strava_file', 'strava_api', 'gps_live']);
 const STRAVA_URL_RE = /^https:\/\/www\.strava\.com\/activities\/\d+$/;

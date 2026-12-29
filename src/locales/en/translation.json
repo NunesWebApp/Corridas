@@ -35,7 +35,8 @@
     "Longão": "Long Run",
     "Intervalado": "Intervals",
     "Ritmo": "Tempo Run",
-    "Prova": "Race"
+    "Prova": "Race",
+    "Trail": "Trail"
   },
   "buttons": {
     "addRun": "Log Run",

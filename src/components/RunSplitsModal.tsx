@@ -34,6 +34,13 @@ interface KmSplit {
   elapsedSeconds: number;
 }
 
+function computeGapPace(paceSec: number, distanceKm: number, elevationGain?: number): number | undefined {
+  if (!elevationGain || elevationGain <= 0 || distanceKm <= 0 || paceSec <= 0) return undefined;
+  const gradePercent = (elevationGain / (distanceKm * 1000)) * 100;
+  const factor = Math.min(0.45, 0.035 * Math.max(0, gradePercent));
+  return Math.max(120, Math.round(paceSec * (1 - factor)));
+}
+
 function formatTime(secs: number): string {
   const r = Math.round(secs);
   const h = Math.floor(r / 3600);
@@ -160,6 +167,18 @@ export default function RunSplitsModal({
   const slowestSplitPace = kmSplits.length > 0 ? Math.max(...kmSplits.map(s => s.paceSeconds)) : run.paceSeconds;
   const paceRange = Math.max(10, slowestSplitPace - fastestSplitPace);
 
+  const hasElevation = typeof run.elevationGain === 'number' && run.elevationGain > 0;
+  const isTrailActivity = run.type === 'Trail' || (hasElevation && (run.elevationGain as number) >= 40);
+  const effectiveGapPaceSec =
+    gapPaceSec ||
+    run.gapPaceSeconds ||
+    (hasElevation ? computeGapPace(run.paceSeconds, run.distance, run.elevationGain) : undefined);
+  const elevationPerKm =
+    hasElevation && run.distance > 0 ? (run.elevationGain as number) / run.distance : 0;
+  const naismithEquivalentKm = hasElevation
+    ? run.distance + (run.elevationGain as number) / 100
+    : undefined;
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -170,7 +189,12 @@ export default function RunSplitsModal({
       <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-2xl p-6 space-y-4 animate-in fade-in slide-in-from-bottom-4 max-h-[90vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-600 block">
+            <span
+              className={`text-[10px] font-extrabold uppercase tracking-wider inline-flex items-center gap-1 ${
+                run.type === 'Trail' ? 'text-emerald-700' : 'text-blue-600'
+              }`}
+            >
+              {run.type === 'Trail' && <Mountain className="w-3 h-3" />}
               {t('splits.subtitle')} • {t(`workoutTypes.${run.type}`, { defaultValue: run.type })}
             </span>
             <h2 className="text-lg font-black text-slate-900 leading-tight">
@@ -199,16 +223,43 @@ export default function RunSplitsModal({
               <span>{t('splits.avgPace')}</span>
             </div>
             <div className="text-base font-black text-slate-900 mt-0.5">{formatPace(run.paceSeconds)}</div>
+            {naismithEquivalentKm !== undefined && (
+              <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+                Eq. Naismith: {naismithEquivalentKm.toFixed(1).replace('.', ',')} km
+              </div>
+            )}
           </div>
 
-          {run.elevationGain !== undefined && run.elevationGain > 0 && gapPaceSec ? (
-            <div className="bg-indigo-50/80 border border-indigo-100 rounded-2xl p-3">
-              <div className="flex items-center space-x-1 text-[10px] font-bold text-indigo-700 uppercase">
+          {hasElevation && effectiveGapPaceSec ? (
+            <div
+              className={`rounded-2xl p-3 border ${
+                run.type === 'Trail'
+                  ? 'bg-emerald-50/80 border-emerald-200'
+                  : 'bg-indigo-50/80 border-indigo-100'
+              }`}
+            >
+              <div
+                className={`flex items-center space-x-1 text-[10px] font-bold uppercase ${
+                  run.type === 'Trail' ? 'text-emerald-800' : 'text-indigo-700'
+                }`}
+              >
                 <TrendingUp className="w-3 h-3" />
                 <span>{t('splits.gapTitle')}</span>
               </div>
-              <div className="text-base font-black text-indigo-900 mt-0.5">{formatPace(gapPaceSec)}</div>
-              <div className="text-[10px] text-indigo-600 font-semibold">{t('splits.climbed', { ele: run.elevationGain })}</div>
+              <div
+                className={`text-base font-black mt-0.5 ${
+                  run.type === 'Trail' ? 'text-emerald-950' : 'text-indigo-900'
+                }`}
+              >
+                {formatPace(effectiveGapPaceSec)}
+              </div>
+              <div
+                className={`text-[10px] font-semibold ${
+                  run.type === 'Trail' ? 'text-emerald-700' : 'text-indigo-600'
+                }`}
+              >
+                +{run.elevationGain}m D+ ({Math.round(elevationPerKm)} m/km)
+              </div>
             </div>
           ) : (
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
@@ -438,8 +489,12 @@ export default function RunSplitsModal({
           <div className="border border-slate-200 rounded-2xl overflow-hidden">
             <div className="grid grid-cols-12 bg-slate-50 px-3 py-2 text-[10px] font-extrabold uppercase text-slate-500 border-b border-slate-200">
               <span className="col-span-4">{t('splits.colSplit')}</span>
-              <span className="col-span-3 text-right">{t('splits.colPace')}</span>
-              <span className="col-span-2 text-right">{t('splits.colSegment')}</span>
+              <span className="col-span-3 text-right">
+                {isTrailActivity && effectiveGapPaceSec ? 'Pace / GAP' : t('splits.colPace')}
+              </span>
+              <span className="col-span-2 text-right">
+                {isTrailActivity && hasElevation ? 'D+' : t('splits.colSegment')}
+              </span>
               <span className="col-span-3 text-right">{t('splits.colCumul')}</span>
             </div>
             <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
@@ -449,15 +504,33 @@ export default function RunSplitsModal({
                   slowestSplitPace === fastestSplitPace
                     ? 75
                     : Math.round(35 + ((slowestSplitPace - split.paceSeconds) / paceRange) * 65);
+                const splitEleGain = hasElevation ? Math.round(elevationPerKm * split.distanceKm) : 0;
+                const splitGapSec =
+                  isTrailActivity && splitEleGain > 0
+                    ? computeGapPace(split.paceSeconds, split.distanceKm, splitEleGain)
+                    : undefined;
                 return (
                   <div key={split.label} className="px-3 py-2 space-y-1">
                     <div className="grid grid-cols-12 items-center text-xs">
                       <span className="col-span-4 font-bold text-slate-800">{split.label}</span>
-                      <span className="col-span-3 text-right font-extrabold text-blue-700">
-                        {formatTime(split.paceSeconds)}
-                      </span>
-                      <span className="col-span-2 text-right font-medium text-slate-500">
-                        {formatTime(split.splitSeconds)}
+                      <div className="col-span-3 text-right">
+                        <span className="font-extrabold text-blue-700 block leading-tight">
+                          {formatTime(split.paceSeconds)}
+                        </span>
+                        {splitGapSec && (
+                          <span className="text-[9.5px] font-bold text-emerald-700 block leading-tight">
+                            GAP {formatTime(splitGapSec)}
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`col-span-2 text-right font-medium ${
+                          isTrailActivity && splitEleGain > 0 ? 'text-emerald-700 font-bold text-[11px]' : 'text-slate-500'
+                        }`}
+                      >
+                        {isTrailActivity && splitEleGain > 0
+                          ? `+${splitEleGain}m`
+                          : formatTime(split.splitSeconds)}
                       </span>
                       <span className="col-span-3 text-right font-semibold text-slate-700">
                         {formatTime(split.elapsedSeconds)}
@@ -465,7 +538,11 @@ export default function RunSplitsModal({
                     </div>
                     <div className="w-full h-1 bg-slate-100 rounded-full overflow-hidden">
                       <div
-                        className="h-full bg-gradient-to-r from-blue-500 to-emerald-500 rounded-full"
+                        className={`h-full rounded-full ${
+                          run.type === 'Trail'
+                            ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                            : 'bg-gradient-to-r from-blue-500 to-emerald-500'
+                        }`}
                         style={{ width: `${barPct}%` }}
                       />
                     </div>

@@ -87,6 +87,7 @@ const WORKOUT_BADGE_STYLES: Record<Run['type'], string> = {
   Ritmo: 'bg-indigo-50 text-indigo-700 border-indigo-200',
   Leve: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   Treino: 'bg-slate-100 text-slate-700 border-slate-200',
+  Trail: 'bg-stone-100 text-amber-800 border-amber-300',
 };
 
 const POST_TAGS: Array<NonNullable<CommunityPostRecord['tag']>> = [

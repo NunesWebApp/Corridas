@@ -24,7 +24,7 @@ export interface SyncedStravaRun {
   distance: number;
   timeSeconds: number;
   paceSeconds: number;
-  type: 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova';
+  type: 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova' | 'Trail';
   notes?: string;
   elevationGain?: number;
   avgHr?: number;
