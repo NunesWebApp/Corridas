@@ -3,10 +3,10 @@ import cookieParser from 'cookie-parser';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
-import { initDatabase } from './server/db.ts';
 import { registerStravaRoutes } from './server/stravaRoutes.ts';
 import { registerTelemetryAndSyncRoutes } from './server/telemetrySyncRoutes.ts';
 import { registerPushRoutes, sendPushToInstallation } from './server/pushRoutes.ts';
+import { registerCloudRunsRoutes } from './server/cloudRunsRoutes.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1157,6 +1157,7 @@ async function startServer() {
   registerStravaRoutes(app);
   registerTelemetryAndSyncRoutes(app);
   registerPushRoutes(app);
+  registerCloudRunsRoutes(app);
 
   let aiClient: GoogleGenAI | null = null;
   let aiClientKey = '';
@@ -1971,8 +1972,6 @@ ${historySummary}`;
       res.sendFile(path.join(__dirname, 'dist', 'index.html'));
     });
   }
-
-  void initDatabase();
 
   const PORT = Number(process.env.PORT || 3000);
   const server = app.listen(PORT, '0.0.0.0', () => {

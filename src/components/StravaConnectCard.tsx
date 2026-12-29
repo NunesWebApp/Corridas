@@ -441,7 +441,7 @@ export default function StravaConnectCard({
           <p className="leading-relaxed text-amber-800">
             {t('strava.serverPendingBody')}{' '}
             <strong className="font-mono text-[10px]">
-              {(status.missingConfig || ['DATABASE_URL', 'STRAVA_CLIENT_ID', 'STRAVA_CLIENT_SECRET']).join(', ')}
+              {(status.missingConfig || ['STRAVA_CLIENT_ID', 'STRAVA_CLIENT_SECRET']).join(', ')}
             </strong>.
           </p>
           {status.callbackDomain && (

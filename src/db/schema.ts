@@ -1,0 +1,208 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  bigint,
+  boolean,
+  doublePrecision,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: text('id').primaryKey(),
+  uid: text('uid').unique(), // Firebase Auth UID
+  email: text('email'),
+  stravaAthleteId: bigint('strava_athlete_id', { mode: 'number' }).unique(),
+  name: text('name'),
+  profilePicture: text('profile_picture'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const stravaConnections = pgTable('strava_connections', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  stravaAthleteId: bigint('strava_athlete_id', { mode: 'number' }).notNull().unique(),
+  accessToken: text('access_token').notNull(),
+  refreshToken: text('refresh_token').notNull(),
+  expiresAt: bigint('expires_at', { mode: 'number' }).notNull(),
+  scope: text('scope'),
+  connectedAt: timestamp('connected_at', { withTimezone: true }).defaultNow().notNull(),
+  lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+});
+
+export const sessions = pgTable(
+  'sessions',
+  {
+    tokenHash: text('token_hash').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_sessions_expires_at').on(table.expiresAt)]
+);
+
+export const runs = pgTable(
+  'runs',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    stravaActivityId: bigint('strava_activity_id', { mode: 'number' }).notNull(),
+    date: text('date').notNull(),
+    startTime: text('start_time'),
+    distanceKm: doublePrecision('distance_km').notNull(),
+    timeSeconds: integer('time_seconds').notNull(),
+    paceSeconds: doublePrecision('pace_seconds').notNull(),
+    type: text('type').notNull(),
+    notes: text('notes'),
+    elevationGain: integer('elevation_gain'),
+    avgHr: integer('avg_hr'),
+    maxHr: integer('max_hr'),
+    avgCadence: integer('avg_cadence'),
+    maxCadence: integer('max_cadence'),
+    avgWatts: integer('avg_watts'),
+    gapPaceSeconds: doublePrecision('gap_pace_seconds'),
+    summaryPolyline: text('summary_polyline'),
+    stravaUrl: text('strava_url').notNull(),
+    source: text('source').notNull().default('strava_api'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('runs_user_id_strava_activity_id_key').on(table.userId, table.stravaActivityId),
+    index('idx_runs_user_date').on(table.userId, table.date),
+  ]
+);
+
+export const oauthStates = pgTable(
+  'oauth_states',
+  {
+    stateHash: text('state_hash').primaryKey(),
+    nonceHash: text('nonce_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_oauth_states_expires_at').on(table.expiresAt)]
+);
+
+export const appInstalls = pgTable('app_installs', {
+  installationId: text('installation_id').primaryKey(),
+  isPwa: boolean('is_pwa').notNull().default(false),
+  platform: text('platform').notNull(),
+  appVersion: text('app_version').notNull().default('2.0.0'),
+  firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).defaultNow().notNull(),
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
+  accessCount: integer('access_count').notNull().default(1),
+});
+
+export const offlineRuns = pgTable(
+  'offline_runs',
+  {
+    installationId: text('installation_id')
+      .notNull()
+      .references(() => appInstalls.installationId, { onDelete: 'cascade' }),
+    id: text('id').notNull(),
+    date: text('date').notNull(),
+    startTime: text('start_time'),
+    distance: doublePrecision('distance').notNull(),
+    timeSeconds: doublePrecision('time_seconds').notNull(),
+    paceSeconds: doublePrecision('pace_seconds').notNull(),
+    type: text('type').notNull(),
+    notes: text('notes'),
+    elevationGain: integer('elevation_gain'),
+    temperature: doublePrecision('temperature'),
+    weather: text('weather'),
+    avgHr: integer('avg_hr'),
+    maxHr: integer('max_hr'),
+    avgCadence: integer('avg_cadence'),
+    maxCadence: integer('max_cadence'),
+    avgWatts: integer('avg_watts'),
+    gapPaceSeconds: doublePrecision('gap_pace_seconds'),
+    laps: jsonb('laps'),
+    warmup: jsonb('warmup'),
+    cooldown: jsonb('cooldown'),
+    shoeId: text('shoe_id'),
+    planWorkoutId: text('plan_workout_id'),
+    stravaActivityId: text('strava_activity_id'),
+    stravaUrl: text('strava_url'),
+    summaryPolyline: text('summary_polyline'),
+    source: text('source'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.installationId, table.id] }),
+    index('idx_offline_runs_install_date').on(table.installationId, table.date),
+  ]
+);
+
+export const cloudRuns = pgTable(
+  'cloud_runs',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    id: text('id').notNull(),
+    date: text('date').notNull(),
+    startTime: text('start_time'),
+    distance: doublePrecision('distance').notNull(),
+    timeSeconds: doublePrecision('time_seconds').notNull(),
+    paceSeconds: doublePrecision('pace_seconds').notNull(),
+    type: text('type').notNull(),
+    notes: text('notes'),
+    elevationGain: integer('elevation_gain'),
+    temperature: doublePrecision('temperature'),
+    weather: text('weather'),
+    avgHr: integer('avg_hr'),
+    maxHr: integer('max_hr'),
+    avgCadence: integer('avg_cadence'),
+    maxCadence: integer('max_cadence'),
+    avgWatts: integer('avg_watts'),
+    gapPaceSeconds: doublePrecision('gap_pace_seconds'),
+    laps: jsonb('laps'),
+    warmup: jsonb('warmup'),
+    cooldown: jsonb('cooldown'),
+    shoeId: text('shoe_id'),
+    planWorkoutId: text('plan_workout_id'),
+    stravaActivityId: text('strava_activity_id'),
+    stravaUrl: text('strava_url'),
+    summaryPolyline: text('summary_polyline'),
+    source: text('source'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.id] }),
+    index('idx_cloud_runs_user_date').on(table.userId, table.date),
+  ]
+);
+
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    endpoint: text('endpoint').primaryKey(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    installationId: text('installation_id'),
+    userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+    platform: text('platform').notNull().default('desktop'),
+    userAgent: text('user_agent'),
+    enabled: boolean('enabled').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_push_subscriptions_user_id').on(table.userId),
+    index('idx_push_subscriptions_installation_id').on(table.installationId),
+  ]
+);

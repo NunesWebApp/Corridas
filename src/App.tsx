@@ -107,6 +107,7 @@ import RunSplitsModal from './components/RunSplitsModal';
 import RunCalendarFilter from './components/RunCalendarFilter';
 import PhotoLightboxModal from './components/PhotoLightboxModal';
 import StravaConnectCard, { type SyncedStravaRun } from './components/StravaConnectCard';
+import CloudAccountCard, { type CloudSyncedRun } from './components/CloudAccountCard';
 import MotivationToast, { type ToastPayload } from './components/MotivationToast';
 import NotificationsModal from './components/NotificationsModal';
 import PrivacyPolicyModal from './components/PrivacyPolicyModal';
@@ -1781,6 +1782,76 @@ export default function App() {
 
     if (added > 0) {
       setToast(getRandomWorkoutMessage('Sincronização Strava', added));
+    }
+
+    return { added, updated };
+  };
+
+  const handleCloudRunsMerged = (cloudRuns: CloudSyncedRun[]): { added: number; updated: number } => {
+    let added = 0;
+    let updated = 0;
+    const next = [...runsRef.current];
+    const indexById = new Map<string, number>();
+    next.forEach((r, idx) => indexById.set(r.id, idx));
+
+    for (const cr of cloudRuns) {
+      const existingIdx = indexById.get(cr.id);
+      const safeStravaUrl = cr.stravaUrl && isSafeStravaUrl(cr.stravaUrl) ? cr.stravaUrl : undefined;
+      const mapped: Run = {
+        id: cr.id,
+        date: cr.date,
+        startTime: cr.startTime || undefined,
+        distance: cr.distance,
+        timeSeconds: cr.timeSeconds,
+        paceSeconds: cr.paceSeconds,
+        type: cr.type,
+        notes: cr.notes || undefined,
+        elevationGain: cr.elevationGain ?? undefined,
+        temperature: cr.temperature ?? undefined,
+        weather: cr.weather ?? undefined,
+        avgHr: cr.avgHr ?? undefined,
+        maxHr: cr.maxHr ?? undefined,
+        avgCadence: cr.avgCadence ?? undefined,
+        maxCadence: cr.maxCadence ?? undefined,
+        avgWatts: cr.avgWatts ?? undefined,
+        gapPaceSeconds: cr.gapPaceSeconds ?? undefined,
+        laps: cr.laps ?? undefined,
+        warmup: cr.warmup ?? undefined,
+        cooldown: cr.cooldown ?? undefined,
+        shoeId: cr.shoeId || undefined,
+        planWorkoutId: cr.planWorkoutId || undefined,
+        stravaActivityId: cr.stravaActivityId || undefined,
+        stravaUrl: safeStravaUrl,
+        summaryPolyline: cr.summaryPolyline || undefined,
+        source: cr.source ?? undefined,
+        synced: true,
+      };
+      if (existingIdx !== undefined) {
+        const existing = next[existingIdx];
+        if (
+          existing.distance !== mapped.distance ||
+          existing.timeSeconds !== mapped.timeSeconds ||
+          existing.date !== mapped.date ||
+          (existing.notes || '') !== (mapped.notes || '')
+        ) {
+          next[existingIdx] = { ...existing, ...mapped };
+          updated++;
+        }
+      } else {
+        next.push(mapped);
+        indexById.set(mapped.id, next.length - 1);
+        added++;
+      }
+    }
+
+    if (added > 0 || updated > 0) {
+      const sorted = next.sort((a, b) => {
+        const dateCmp = b.date.localeCompare(a.date);
+        if (dateCmp !== 0) return dateCmp;
+        return (b.startTime || '').localeCompare(a.startTime || '');
+      });
+      runsRef.current = sorted;
+      setRuns(sorted);
     }
 
     return { added, updated };
@@ -4498,6 +4569,12 @@ export default function App() {
                 />
               )}
             </section>
+
+            {/* Conta Google & Backup na Nuvem (Cloud SQL) */}
+            <CloudAccountCard
+              runs={runs}
+              onMergeCloudRuns={handleCloudRunsMerged}
+            />
 
             {/* Sincronização Automática Strava (OAuth 2.0) */}
             <StravaConnectCard

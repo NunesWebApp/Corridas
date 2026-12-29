@@ -1,0 +1,199 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import crypto from 'node:crypto';
+import { and, desc, eq } from 'drizzle-orm';
+import { db } from './index.ts';
+import { cloudRuns, users } from './schema.ts';
+
+export interface CloudRunPayload {
+  id: string;
+  date: string;
+  startTime?: string | null;
+  distance: number;
+  timeSeconds: number;
+  paceSeconds: number;
+  type: string;
+  notes?: string | null;
+  elevationGain?: number | null;
+  temperature?: number | null;
+  weather?: string | null;
+  avgHr?: number | null;
+  maxHr?: number | null;
+  avgCadence?: number | null;
+  maxCadence?: number | null;
+  avgWatts?: number | null;
+  gapPaceSeconds?: number | null;
+  laps?: unknown;
+  warmup?: unknown;
+  cooldown?: unknown;
+  shoeId?: string | null;
+  planWorkoutId?: string | null;
+  stravaActivityId?: string | null;
+  stravaUrl?: string | null;
+  summaryPolyline?: string | null;
+  source?: string | null;
+}
+
+export async function getOrCreateFirebaseUser(
+  uid: string,
+  email: string | null,
+  name?: string | null,
+  profilePicture?: string | null
+) {
+  try {
+    const newId = crypto.randomUUID();
+    const result = await db
+      .insert(users)
+      .values({
+        id: newId,
+        uid,
+        email: email ?? null,
+        name: name ?? null,
+        profilePicture: profilePicture ?? null,
+      })
+      .onConflictDoUpdate({
+        target: users.uid,
+        set: {
+          email: email ?? null,
+          ...(name ? { name } : {}),
+          ...(profilePicture ? { profilePicture } : {}),
+        },
+      })
+      .returning();
+    return result[0];
+  } catch (error) {
+    console.error('Database user upsert failed:', error);
+    throw new Error('Falha ao consultar a conta no banco de dados.', { cause: error });
+  }
+}
+
+export async function getCloudRunsForFirebaseUid(uid: string) {
+  try {
+    return await db
+      .select({
+        id: cloudRuns.id,
+        date: cloudRuns.date,
+        startTime: cloudRuns.startTime,
+        distance: cloudRuns.distance,
+        timeSeconds: cloudRuns.timeSeconds,
+        paceSeconds: cloudRuns.paceSeconds,
+        type: cloudRuns.type,
+        notes: cloudRuns.notes,
+        elevationGain: cloudRuns.elevationGain,
+        temperature: cloudRuns.temperature,
+        weather: cloudRuns.weather,
+        avgHr: cloudRuns.avgHr,
+        maxHr: cloudRuns.maxHr,
+        avgCadence: cloudRuns.avgCadence,
+        maxCadence: cloudRuns.maxCadence,
+        avgWatts: cloudRuns.avgWatts,
+        gapPaceSeconds: cloudRuns.gapPaceSeconds,
+        laps: cloudRuns.laps,
+        warmup: cloudRuns.warmup,
+        cooldown: cloudRuns.cooldown,
+        shoeId: cloudRuns.shoeId,
+        planWorkoutId: cloudRuns.planWorkoutId,
+        stravaActivityId: cloudRuns.stravaActivityId,
+        stravaUrl: cloudRuns.stravaUrl,
+        summaryPolyline: cloudRuns.summaryPolyline,
+        source: cloudRuns.source,
+      })
+      .from(cloudRuns)
+      .innerJoin(users, eq(cloudRuns.userId, users.id))
+      .where(eq(users.uid, uid))
+      .orderBy(desc(cloudRuns.date));
+  } catch (error) {
+    console.error('Database cloud runs fetch failed:', error);
+    throw new Error('Falha ao carregar suas corridas na nuvem.', { cause: error });
+  }
+}
+
+export async function upsertCloudRunsForUser(userId: string, items: CloudRunPayload[]) {
+  try {
+    if (items.length === 0) return 0;
+    const now = new Date();
+    for (const item of items) {
+      await db
+        .insert(cloudRuns)
+        .values({
+          userId,
+          id: item.id,
+          date: item.date,
+          startTime: item.startTime ?? null,
+          distance: item.distance,
+          timeSeconds: item.timeSeconds,
+          paceSeconds: item.paceSeconds,
+          type: item.type,
+          notes: item.notes ?? null,
+          elevationGain: item.elevationGain ?? null,
+          temperature: item.temperature ?? null,
+          weather: item.weather ?? null,
+          avgHr: item.avgHr ?? null,
+          maxHr: item.maxHr ?? null,
+          avgCadence: item.avgCadence ?? null,
+          maxCadence: item.maxCadence ?? null,
+          avgWatts: item.avgWatts ?? null,
+          gapPaceSeconds: item.gapPaceSeconds ?? null,
+          laps: item.laps ?? null,
+          warmup: item.warmup ?? null,
+          cooldown: item.cooldown ?? null,
+          shoeId: item.shoeId ?? null,
+          planWorkoutId: item.planWorkoutId ?? null,
+          stravaActivityId: item.stravaActivityId ?? null,
+          stravaUrl: item.stravaUrl ?? null,
+          summaryPolyline: item.summaryPolyline ?? null,
+          source: item.source ?? null,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [cloudRuns.userId, cloudRuns.id],
+          set: {
+            date: item.date,
+            startTime: item.startTime ?? null,
+            distance: item.distance,
+            timeSeconds: item.timeSeconds,
+            paceSeconds: item.paceSeconds,
+            type: item.type,
+            notes: item.notes ?? null,
+            elevationGain: item.elevationGain ?? null,
+            temperature: item.temperature ?? null,
+            weather: item.weather ?? null,
+            avgHr: item.avgHr ?? null,
+            maxHr: item.maxHr ?? null,
+            avgCadence: item.avgCadence ?? null,
+            maxCadence: item.maxCadence ?? null,
+            avgWatts: item.avgWatts ?? null,
+            gapPaceSeconds: item.gapPaceSeconds ?? null,
+            laps: item.laps ?? null,
+            warmup: item.warmup ?? null,
+            cooldown: item.cooldown ?? null,
+            shoeId: item.shoeId ?? null,
+            planWorkoutId: item.planWorkoutId ?? null,
+            stravaActivityId: item.stravaActivityId ?? null,
+            stravaUrl: item.stravaUrl ?? null,
+            summaryPolyline: item.summaryPolyline ?? null,
+            source: item.source ?? null,
+            updatedAt: now,
+          },
+        });
+    }
+    return items.length;
+  } catch (error) {
+    console.error('Database cloud runs upsert failed:', error);
+    throw new Error('Falha ao salvar suas corridas na nuvem.', { cause: error });
+  }
+}
+
+export async function deleteCloudRunForUser(userId: string, runId: string) {
+  try {
+    await db
+      .delete(cloudRuns)
+      .where(and(eq(cloudRuns.userId, userId), eq(cloudRuns.id, runId)));
+  } catch (error) {
+    console.error('Database cloud run delete failed:', error);
+    throw new Error('Falha ao remover a corrida na nuvem.', { cause: error });
+  }
+}

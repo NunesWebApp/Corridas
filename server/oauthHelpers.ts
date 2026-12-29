@@ -99,11 +99,7 @@ function parseSanitizedUrl(raw: string | undefined): URL | null {
     const parsed = new URL(withProtocol);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
     if (isPlaceholderHost(parsed.hostname)) return null;
-    // Known HTTPS-only hosting platforms should never send an http:// redirect_uri
-    if (
-      parsed.protocol === 'http:' &&
-      (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.onrender.com'))
-    ) {
+    if (parsed.protocol === 'http:' && parsed.hostname.endsWith('.run.app')) {
       parsed.protocol = 'https:';
     }
     return parsed;
@@ -113,12 +109,9 @@ function parseSanitizedUrl(raw: string | undefined): URL | null {
 }
 
 export function getAppUrl(): string {
-  const candidates = [process.env['APP_URL'], process.env['RENDER_EXTERNAL_URL']];
-  for (const candidate of candidates) {
-    const parsed = parseSanitizedUrl(candidate);
-    if (parsed) {
-      return parsed.origin;
-    }
+  const parsed = parseSanitizedUrl(process.env['APP_URL']);
+  if (parsed) {
+    return parsed.origin;
   }
   return 'http://localhost:3000';
 }
@@ -170,7 +163,6 @@ export function isAllowedRequestOrigin(
   for (const raw of [
     getAppUrl(),
     process.env['APP_URL'],
-    process.env['RENDER_EXTERNAL_URL'],
     process.env['STRAVA_REDIRECT_URI'],
   ]) {
     const parsed = parseSanitizedUrl(raw);

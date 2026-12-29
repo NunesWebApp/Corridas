@@ -32,7 +32,7 @@ import {
 
 function getMissingConfig(): string[] {
   const missing: string[] = [];
-  if (!isDbConfigured()) missing.push('DATABASE_URL');
+  if (!isDbConfigured()) missing.push('SQL_HOST');
   if (!process.env['STRAVA_CLIENT_ID']?.trim()) missing.push('STRAVA_CLIENT_ID');
   if (!process.env['STRAVA_CLIENT_SECRET']?.trim()) missing.push('STRAVA_CLIENT_SECRET');
   return missing;
@@ -56,7 +56,7 @@ export function registerStravaRoutes(app: Express): void {
     try {
       const dbReady = await initDatabase();
       if (!dbReady) {
-        res.status(500).json({ error: 'Não foi possível conectar ao PostgreSQL. Verifique a DATABASE_URL.' });
+        res.status(500).json({ error: 'Banco de dados indisponível no momento.' });
         return;
       }
       const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
@@ -247,7 +247,7 @@ export function registerStravaRoutes(app: Express): void {
   // Get authenticated user's synced runs from PostgreSQL
   app.get('/api/strava/activities', async (req: Request, res: Response) => {
     if (!isDbConfigured()) {
-      res.status(400).json({ error: 'DATABASE_URL não configurada.' });
+      res.status(500).json({ error: 'Banco de dados indisponível no momento.' });
       return;
     }
     try {
