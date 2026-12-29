@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Política de Privacidade — Corridas de Rua</title>
+    <meta
+      name="description"
+      content="Política de Privacidade do aplicativo Corridas de Rua em conformidade com a LGPD, GDPR e diretrizes da Google Play Store e Apple App Store."
+    />
+    <link rel="icon" type="image/png" href="/icons/favicon-32.png" />
+    <style>
+      :root {
+        --bg: #f8fafc;
+        --surface: #ffffff;
+        --text: #0f172a;
+        --muted: #475569;
+        --subtle: #64748b;
+        --border: #e2e8f0;
+        --accent: #2563eb;
+        --accent-soft: #eff6ff;
+        --accent-border: #bfdbfe;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.65;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background: rgba(255, 255, 255, 0.9);
+        backdrop-filter: blur(10px);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .topbar-inner {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 12px 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        text-decoration: none;
+        color: var(--text);
+      }
+
+      .brand img {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        object-fit: cover;
+        border: 1px solid var(--border);
+      }
+
+      .brand strong {
+        display: block;
+        font-size: 14px;
+        line-height: 1.2;
+      }
+
+      .brand span {
+        display: block;
+        font-size: 11px;
+        color: var(--subtle);
+      }
+
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 12px;
+        border-radius: 10px;
+        font-size: 12px;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        transition: background-color 0.15s ease, border-color 0.15s ease;
+      }
+
+      .btn:hover {
+        background: #f1f5f9;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+
+      .btn-primary:hover {
+        background: #1d4ed8;
+      }
+
+      main {
+        max-width: 780px;
+        margin: 28px auto 48px;
+        padding: 0 20px;
+      }
+
+      article {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 24px;
+        padding: 32px 28px;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+      }
+
+      .eyebrow {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--accent);
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+        padding: 4px 10px;
+        border-radius: 999px;
+        margin-bottom: 12px;
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 24px;
+        line-height: 1.25;
+        letter-spacing: -0.02em;
+      }
+
+      .updated {
+        margin: 0 0 20px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--subtle);
+      }
+
+      .intro {
+        margin: 0 0 24px;
+        padding: 16px 18px;
+        border-radius: 16px;
+        background: #f8fafc;
+        border: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 14px;
+      }
+
+      section {
+        margin-top: 26px;
+        padding-top: 22px;
+        border-top: 1px solid var(--border);
+      }
+
+      h2 {
+        margin: 0 0 12px;
+        font-size: 17px;
+        line-height: 1.35;
+        color: var(--text);
+      }
+
+      h3 {
+        margin: 16px 0 8px;
+        font-size: 14px;
+        font-weight: 700;
+        color: #1e293b;
+      }
+
+      p {
+        margin: 0 0 12px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      ul {
+        margin: 0 0 12px;
+        padding-left: 20px;
+      }
+
+      li {
+        margin-bottom: 8px;
+        font-size: 14px;
+        color: var(--muted);
+      }
+
+      li strong {
+        color: var(--text);
+      }
+
+      a {
+        color: var(--accent);
+        font-weight: 600;
+        text-decoration: none;
+      }
+
+      a:hover {
+        text-decoration: underline;
+      }
+
+      .contact-card {
+        margin-top: 12px;
+        padding: 16px 18px;
+        border-radius: 16px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+      }
+
+      .contact-card p {
+        margin: 0 0 6px;
+        color: #1e3a8a;
+      }
+
+      .contact-card p:last-child {
+        margin-bottom: 0;
+      }
+
+      footer {
+        margin-top: 24px;
+        text-align: center;
+        font-size: 12px;
+        color: var(--subtle);
+      }
+
+      @media (max-width: 600px) {
+        article {
+          padding: 24px 18px;
+          border-radius: 18px;
+        }
+        h1 {
+          font-size: 20px;
+        }
+        .topbar-inner {
+          padding: 10px 14px;
+        }
+        .btn-print {
+          display: none;
+        }
+      }
+
+      @media print {
+        body {
+          background: #ffffff;
+        }
+        .topbar,
+        footer {
+          display: none;
+        }
+        main {
+          margin: 0;
+          padding: 0;
+          max-width: 100%;
+        }
+        article {
+          border: none;
+          box-shadow: none;
+          padding: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a href="/" class="brand">
+          <img src="/icons/app-logo-192.png" alt="Logo Corridas de Rua" />
+          <div>
+            <strong>Corridas de Rua</strong>
+            <span>Documento oficial de privacidade</span>
+          </div>
+        </a>
+        <div class="actions">
+          <button type="button" class="btn btn-print" onclick="window.print()">Imprimir / PDF</button>
+          <a href="/" class="btn btn-primary">Voltar ao app</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <article>
+        <span class="eyebrow">Documento Legal</span>
+        <h1>POLÍTICA DE PRIVACIDADE — APP CORRIDAS DE RUA</h1>
+        <p class="updated">Última atualização: 28 de dezembro de 2026</p>
+
+        <p class="intro">
+          A sua privacidade é fundamental para nós. Esta Política de Privacidade descreve como o aplicativo
+          <strong>Corridas de Rua</strong> ("nós", "aplicativo" ou "plataforma") coleta, utiliza, armazena,
+          compartilha e protege as informações pessoais e dados de desempenho físico dos seus usuários ("você"),
+          em conformidade com a Lei Geral de Proteção de Dados (LGPD - Lei nº 13.709/2018), o Regulamento Geral
+          de Proteção de Dados da UE (GDPR) e as diretrizes da Google Play Store e Apple App Store.
+        </p>
+
+        <section>
+          <h2>1. Informações que Coletamos</h2>
+          <p>
+            Para fornecer funcionalidades de acompanhamento de treinos, análise de desempenho com inteligência
+            artificial e sincronização com serviços esportivos, coletamos os seguintes dados:
+          </p>
+
+          <h3>a) Dados de Perfil e Identificação</h3>
+          <ul>
+            <li>
+              <strong>Dados Pessoais Básicos:</strong> Nome completo, foto de perfil (avatar) e endereço de
+              e-mail (obtidos via autenticação de conta ou integração com o Strava).
+            </li>
+            <li>
+              <strong>Dados Antropométricos e Físicos:</strong> Idade, altura, peso, nível de corrida
+              (iniciante, intermediário, avançado), frequência cardíaca máxima e de repouso, e objetivo de
+              treino (distância e frequência semanal).
+            </li>
+          </ul>
+
+          <h3>b) Dados de Atividades Físicas e Saúde</h3>
+          <ul>
+            <li>
+              <strong>Registro de Treinos:</strong> Distância percorrida, tempo de duração, ritmo (pace médio
+              e instantâneo), altimetria (ganho de elevação D+), voltas/parciais (laps), treinos de
+              aquecimento e desaquecimento.
+            </li>
+            <li>
+              <strong>Métricas Cardíacas e Condições Climáticas:</strong> Frequência cardíaca média e máxima
+              atingidas durante as corridas, além de condições meteorológicas anotadas ou registradas
+              (temperatura, chuva, vento).
+            </li>
+          </ul>
+
+          <h3>c) Dados de Localização e Geolocalização (GPS)</h3>
+          <ul>
+            <li>
+              <strong>Rotas de Corrida:</strong> Polilinhas de rota de mapa (summary polylines) e coordenadas
+              geográficas de treinos importados via conexão de API ou upload de arquivos de GPS (formatos GPX
+              ou CSV).
+            </li>
+          </ul>
+
+          <h3>d) Fotos e Arquivos do Dispositivo</h3>
+          <ul>
+            <li>
+              <strong>Galeria de Fotos dos Treinos:</strong> Imagens que você optar por vincular aos seus
+              registros de treinos ou ao seu cartão de compartilhamento social. Essas imagens são processadas
+              localmente e armazenadas no dispositivo.
+            </li>
+          </ul>
+
+          <h3>e) Dados Técnicos e Telemetria de Uso</h3>
+          <ul>
+            <li>
+              <strong>Identificadores do Dispositivo e Uso:</strong> Endereço IP, tipo de navegador, sistema
+              operacional e métricas de navegação/páginas vistas coletadas de forma anônima através do Google
+              Analytics 4 (GA4).
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>2. Finalidade do Tratamento dos Dados</h2>
+          <p>Coletamos e processamos seus dados exclusivamente para as seguintes finalidades:</p>
+          <ul>
+            <li>
+              <strong>Prestação dos Serviços do Aplicativo:</strong> Registrar, exibir e organizar seu
+              histórico de corridas, gráficos de volume mensal/semanal, calculadoras de parciais e controle de
+              desgaste de tênis (Gear Tracker).
+            </li>
+            <li>
+              <strong>Análise Personalizada via IA (Treinador IA):</strong> Processamento dos dados de
+              histórico de corrida, idade, peso e frequência cardíaca pelo modelo Google Gemini AI para gerar
+              planos de treino estruturados, recomendações de ritmo e feedback de recuperação.
+            </li>
+            <li>
+              <strong>Sincronização Automatizada:</strong> Conexão com a plataforma Strava para importação
+              automática de suas atividades físicas executadas.
+            </li>
+            <li>
+              <strong>Notificações e Lembretes:</strong> Envio de lembretes de treinos e notificações
+              motivacionais através do sistema de Web Push Notifications.
+            </li>
+            <li>
+              <strong>Melhoria Contínua da Plataforma:</strong> Análise agregada de dados de navegação para
+              correção de erros técnicos e otimização da experiência do usuário.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>3. Compartilhamento de Dados com Terceiros</h2>
+          <p>
+            Não vendemos, alugamos ou comercializamos seus dados pessoais com terceiros. O compartilhamento
+            ocorre estritamente para o funcionamento das integrações do aplicativo:
+          </p>
+          <ul>
+            <li>
+              <strong>Strava, Inc. (API v3):</strong> Quando você opta por conectar sua conta ao Strava via
+              OAuth 2.0, trocamos tokens de autenticação seguros para sincronizar suas corridas. O uso dos
+              dados obtidos da API do Strava cumpre rigorosamente os Strava API Terms of Service.
+            </li>
+            <li>
+              <strong>Google Gemini AI (Google LLC):</strong> Enviamos dados anonimizados ou estritamente
+              necessários do histórico de treinos e perfil atlético à API do Google Gemini para a geração
+              inteligente do seu plano de treinamento. O Google trata essas requisições sob padrões corporativos
+              de privacidade e segurança de dados.
+            </li>
+            <li>
+              <strong>Google Analytics 4 (Google LLC):</strong> Coleta métricas estatísticas e anônimas sobre
+              a navegação e interações na plataforma para fins estatísticos.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>4. Armazenamento, Segurança e Retenção de Dados</h2>
+          <ul>
+            <li>
+              <strong>Armazenamento em Nuvem e Criptografia:</strong> Os dados de conta e registros de
+              corridas são armazenados em banco de dados PostgreSQL estruturado, com conexões criptografadas
+              via protocolo SSL/TLS (HTTPS).
+            </li>
+            <li>
+              <strong>Armazenamento Local (No Dispositivo):</strong> Fotos de treinos, avatares recortados e
+              preferências de notificações são salvos diretamente no armazenamento local do seu
+              navegador/dispositivo (IndexedDB e localStorage).
+            </li>
+            <li>
+              <strong>Retenção:</strong> Mantemos seus dados cadastrais e de treinos apenas enquanto sua conta
+              estiver ativa ou conforme necessário para prestar os serviços do aplicativo.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>5. Exclusão de Dados e Seus Direitos (LGPD / GDPR)</h2>
+          <p>Você possui controle total sobre suas informações pessoais. A qualquer momento, você pode exercer os seguintes direitos:</p>
+          <ul>
+            <li>
+              <strong>Desconexão do Strava:</strong> Você pode revogar o acesso do aplicativo à sua conta do
+              Strava diretamente pelas configurações da sua conta no aplicativo ou pelo painel do Strava.
+            </li>
+            <li>
+              <strong>Exclusão de Registros:</strong> Você pode apagar corridas individuais ou fotos
+              cadastradas diretamente na interface do aplicativo.
+            </li>
+            <li>
+              <strong>Solicitação de Exclusão Total da Conta e Dados:</strong> Para solicitar a remoção
+              completa do seu usuário, dados de perfil e histórico de corridas dos nossos servidores, envie um
+              e-mail para o nosso Encarregado de Proteção de Dados (DPO) indicado na seção de Contato abaixo.
+              Os dados serão excluídos definitivamente em até 15 dias úteis.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>6. Privacidade de Menores de Idade</h2>
+          <p>
+            O aplicativo Corridas de Rua não é direcionado a crianças e adolescentes menores de 13 anos (ou 16
+            anos na União Europeia). Não coletamos intencionalmente dados pessoais de menores sem o
+            consentimento dos pais ou responsáveis legais.
+          </p>
+        </section>
+
+        <section>
+          <h2>7. Alterações Nesta Política de Privacidade</h2>
+          <p>
+            Podemos atualizar esta Política de Privacidade periodicamente para refletir melhorias no aplicativo
+            ou mudanças regulatórias. Quando alterações significativas forem realizadas, você será notificado
+            por meio de um aviso no aplicativo ou por e-mail.
+          </p>
+        </section>
+
+        <section>
+          <h2>8. Contato e Encarregado de Dados (DPO)</h2>
+          <p>
+            Se você tiver dúvidas, solicitações de exclusão de dados ou sugestões sobre esta Política de
+            Privacidade, entre em contato conosco:
+          </p>
+          <div class="contact-card">
+            <p><strong>Desenvolvedor:</strong> Corridas de Rua App Team</p>
+            <p>
+              <strong>E-mail de Suporte / Privacidade:</strong>
+              <a href="mailto:fernando.nunes@educacao.mg.gov.br">fernando.nunes@educacao.mg.gov.br</a>
+            </p>
+          </div>
+        </section>
+      </article>
+
+      <footer>
+        NunesWebApp · Corridas de Rua — Política de Privacidade
+      </footer>
+    </main>
+  </body>
+</html>

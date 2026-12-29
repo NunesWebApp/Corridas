@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "Corridas de Rua",
+  "short_name": "Corridas",
+  "description": "Controle de corridas de rua: distância, pace, volume semanal e evolução.",
+  "lang": "pt-BR",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#101830",
+  "background_color": "#101830",
+  "icons": [
+    {
+      "src": "/icons/app-logo-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/app-logo-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/app-logo-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

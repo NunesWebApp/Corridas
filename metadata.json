@@ -1,0 +1,6 @@
+{
+  "name": "Corridas de Rua",
+  "description": "Controle de corridas de rua e geração de planilhas de treino inteligentes com IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
