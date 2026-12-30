@@ -1,0 +1,29 @@
+# Dependencies & build output
+node_modules
+dist
+drizzle
+
+# Environment & local secrets (NEVER bake secrets into container images)
+.env
+.env.*
+!.env.example
+
+# Version control & editor artifacts
+.git
+.gitignore
+.aistudio
+.vscode
+.idea
+.DS_Store
+
+# Logs & temporary files
+*.log
+npm-debug.log*
+bun.lock
+package-lock.json
+
+# Deployment scripts & documentation (not needed inside container)
+deploy-gcp.sh
+scripts/
+docs/
+*.md

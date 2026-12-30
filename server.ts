@@ -11,6 +11,7 @@ import { registerCloudRunsRoutes } from './server/cloudRunsRoutes.ts';
 import { registerFeedRoutes } from './server/feedRoutes.ts';
 import { registerProfileRoutes } from './server/profileRoutes.ts';
 import { registerSocialRoutes } from './server/socialRoutes.ts';
+import { closePool } from './src/db/index.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1982,18 +1983,47 @@ ${historySummary}`;
       })
     );
     app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'Rota não encontrada.' });
+      }
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(__dirname, 'dist', 'index.html'));
     });
   }
 
-  const PORT = Number(process.env.PORT || 3000);
+  const defaultPort = process.env.NODE_ENV === 'production' ? 8080 : 3000;
+  const PORT = Number(process.env.PORT || defaultPort);
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on port ${PORT}`);
+    console.log(`Server running on http://0.0.0.0:${PORT} (${process.env.NODE_ENV || 'development'})`);
   });
-  // Align timeouts above Render/Cloudflare proxy keep-alive (~65s) to prevent intermittent 502s
+  // Align timeouts above Cloud Run / reverse-proxy keep-alive (~65s) to prevent intermittent 502s
   server.keepAliveTimeout = 120_000;
   server.headersTimeout = 125_000;
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, shutting down gracefully...`);
+    const forceTimer = setTimeout(() => {
+      console.error('Forced shutdown after timeout.');
+      process.exit(1);
+    }, 9_500);
+    forceTimer.unref();
+
+    server.close(async () => {
+      try {
+        await closePool();
+      } catch (err) {
+        console.error('Error closing PostgreSQL pool:', err);
+      }
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 process.on('unhandledRejection', (reason) => {
