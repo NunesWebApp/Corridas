@@ -6,26 +6,35 @@
 import {
   bigint,
   boolean,
+  date,
   doublePrecision,
   index,
   integer,
   jsonb,
   pgTable,
   primaryKey,
+  serial,
   text,
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
-export const users = pgTable('users', {
-  id: text('id').primaryKey(),
-  uid: text('uid').unique(), // Firebase Auth UID
-  email: text('email'),
-  stravaAthleteId: bigint('strava_athlete_id', { mode: 'number' }).unique(),
-  name: text('name'),
-  profilePicture: text('profile_picture'),
-  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-});
+export const users = pgTable(
+  'users',
+  {
+    id: text('id').primaryKey(),
+    uid: text('uid').unique(), // Firebase Auth UID
+    email: text('email'),
+    cpf: text('cpf'), // CPF único (somente dígitos, privado)
+    fullName: text('full_name'), // Nome completo (privado)
+    birthDate: date('birth_date'), // Data de nascimento YYYY-MM-DD (privado)
+    stravaAthleteId: bigint('strava_athlete_id', { mode: 'number' }).unique(),
+    name: text('name'), // Nome de exibição público para o Feed
+    profilePicture: text('profile_picture'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('users_cpf_unique').on(table.cpf)]
+);
 
 export const stravaConnections = pgTable('strava_connections', {
   userId: text('user_id')
@@ -204,5 +213,101 @@ export const pushSubscriptions = pgTable(
   (table) => [
     index('idx_push_subscriptions_user_id').on(table.userId),
     index('idx_push_subscriptions_installation_id').on(table.installationId),
+  ]
+);
+
+export const feedReactions = pgTable(
+  'feed_reactions',
+  {
+    id: serial('id').primaryKey(),
+    feedItemId: text('feed_item_id').notNull(),
+    userId: text('user_id').notNull(),
+    reactionType: text('reaction_type').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('feed_reactions_item_user_type_key').on(
+      table.feedItemId,
+      table.userId,
+      table.reactionType
+    ),
+    index('idx_feed_reactions_item_id').on(table.feedItemId),
+  ]
+);
+
+export const feedComments = pgTable(
+  'feed_comments',
+  {
+    id: text('id').primaryKey(),
+    feedItemId: text('feed_item_id').notNull(),
+    authorId: text('author_id').notNull(),
+    authorName: text('author_name').notNull(),
+    authorAvatarUrl: text('author_avatar_url'),
+    text: text('text').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_feed_comments_item_created').on(table.feedItemId, table.createdAt)]
+);
+
+// Tabela de Amizades / Conexões
+export const userFriendships = pgTable(
+  'user_friendships',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    friendId: text('friend_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    status: text('status').$type<'pending' | 'accepted'>().default('accepted').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.friendId] }),
+    index('idx_user_friendships_friend_id').on(table.friendId),
+  ]
+);
+
+// Tabela de Visualizações do Feed
+export const feedViews = pgTable(
+  'feed_views',
+  {
+    id: text('id').primaryKey(),
+    targetUserId: text('target_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    viewerUserId: text('viewer_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    viewedAt: timestamp('viewed_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_feed_views_target_viewed').on(table.targetUserId, table.viewedAt),
+    index('idx_feed_views_target_viewer').on(table.targetUserId, table.viewerUserId),
+  ]
+);
+
+// Tabela de Notificações Sociais em Tempo Real
+export const socialNotifications = pgTable(
+  'social_notifications',
+  {
+    id: text('id').primaryKey(),
+    recipientUserId: text('recipient_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    actorUserId: text('actor_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    actorName: text('actor_name').notNull(),
+    actorAvatarUrl: text('actor_avatar_url'),
+    type: text('type').$type<'friend_added' | 'feed_viewed'>().notNull(),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_social_notifications_recipient_created').on(
+      table.recipientUserId,
+      table.createdAt
+    ),
   ]
 );

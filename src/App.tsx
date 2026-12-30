@@ -91,7 +91,10 @@ import {
   deleteProfileAvatar,
   isSafeAvatarUrl,
 } from './utils/photoStore';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './lib/firebase';
 import {
+  fetchRemoteAthleteProfile,
   getAthleteInitials,
   loadAthleteMeta,
   saveAthleteMeta,
@@ -1267,6 +1270,32 @@ export default function App() {
     saveAthleteMeta(next);
   };
 
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      if (!firebaseUser || !active) return;
+      void fetchRemoteAthleteProfile().then((remote) => {
+        if (!active || !remote) return;
+        setAthleteMeta((prev) => {
+          const merged: AthleteMeta = {
+            ...prev,
+            name: remote.name || prev.name,
+            fullName: remote.fullName || prev.fullName || '',
+            birthDate: remote.birthDate || prev.birthDate || '',
+            cpf: remote.cpf || prev.cpf || '',
+            email: remote.email || prev.email || firebaseUser.email || '',
+          };
+          saveAthleteMeta(merged);
+          return merged;
+        });
+      });
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
   const handleSaveAthleteAvatar = async (nextUrl: string | null) => {
     if (nextUrl) {
       await saveProfileAvatar(nextUrl);
@@ -1952,6 +1981,7 @@ export default function App() {
       }
       if (backup.athleteProfile) {
         const nextMeta: AthleteMeta = {
+          ...athleteMeta,
           name:
             typeof backup.athleteProfile.name === 'string'
               ? backup.athleteProfile.name.trim().slice(0, 40)
@@ -2665,7 +2695,16 @@ export default function App() {
   };
 
   const handleSaveLiveRun = (liveRun: Run) => {
-    const newRun: Run = { ...liveRun, synced: false };
+    const computedGap =
+      liveRun.gapPaceSeconds ??
+      (liveRun.elevationGain && liveRun.elevationGain > 0
+        ? calculateGapPace(liveRun.paceSeconds, liveRun.distance, liveRun.elevationGain)
+        : undefined);
+    const newRun: Run = {
+      ...liveRun,
+      ...(computedGap !== undefined ? { gapPaceSeconds: computedGap } : {}),
+      synced: false,
+    };
     const updated = [newRun, ...runs].sort((a, b) => b.date.localeCompare(a.date));
     runsRef.current = updated;
     setRuns(updated);
@@ -3621,20 +3660,13 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  disabled
-                  aria-disabled="true"
-                  title="Corrida GPS temporariamente em manutenção"
-                  className="w-full flex items-center justify-center gap-2 bg-slate-200/90 text-slate-500 font-bold px-3 py-2 rounded-2xl text-xs sm:text-sm tracking-tight border border-slate-300/80 cursor-not-allowed opacity-85 select-none"
+                  onClick={() => setIsLiveTrackerOpen(true)}
+                  className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 active:from-amber-700 active:to-orange-700 text-slate-950 font-bold px-3 py-3 rounded-2xl text-xs sm:text-sm tracking-tight transition-all shadow-md shadow-amber-500/20 active:scale-[0.99] cursor-pointer"
                 >
-                  <span className="w-5 h-5 rounded-full bg-slate-300/80 text-slate-500 flex items-center justify-center shrink-0">
-                    <Navigation className="w-3.5 h-3.5 stroke-[2.25]" />
+                  <span className="w-5 h-5 rounded-full bg-slate-950/15 flex items-center justify-center shrink-0">
+                    <Navigation className="w-3.5 h-3.5 stroke-[2.5]" />
                   </span>
-                  <span className="flex flex-col items-start leading-tight min-w-0">
-                    <span className="truncate">Corrida GPS</span>
-                    <span className="text-[10px] font-semibold text-slate-400 tracking-normal">
-                      Em manutenção
-                    </span>
-                  </span>
+                  <span className="truncate">Corrida GPS</span>
                 </button>
               </div>
             )}

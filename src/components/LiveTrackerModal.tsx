@@ -25,7 +25,9 @@ import {
 import type { LapItem, Run } from '../App';
 import type { Shoe } from './ShoeTrackerModal';
 import {
+  computeElevationGainStep,
   computeInstantPaceSeconds,
+  computeLiveGapPaceSeconds,
   encodePolyline,
   formatClock,
   formatKmDisplay,
@@ -37,6 +39,7 @@ import {
 
 interface LiveTrackerModalProps {
   shoes: Shoe[];
+  initialWorkoutType?: Run['type'];
   onSaveRun: (run: Run) => void;
   onClose: () => void;
 }
@@ -67,11 +70,13 @@ function LiveRouteCanvas({
   points,
   signalAccuracy,
   isRunning,
+  isTrail,
   expanded,
 }: {
   points: GpsPoint[];
   signalAccuracy: number | null;
   isRunning: boolean;
+  isTrail: boolean;
   expanded: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -171,7 +176,7 @@ function LiveRouteCanvas({
         const pt = toXY(points[i]);
         ctx.lineTo(pt.x, pt.y);
       }
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
+      ctx.strokeStyle = isTrail ? 'rgba(16, 185, 129, 0.30)' : 'rgba(245, 158, 11, 0.28)';
       ctx.lineWidth = 10;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -179,8 +184,8 @@ function LiveRouteCanvas({
 
       // Main crisp gradient line
       const grad = ctx.createLinearGradient(firstXY.x, firstXY.y, lastXY.x, lastXY.y);
-      grad.addColorStop(0, '#38bdf8');
-      grad.addColorStop(1, '#f59e0b');
+      grad.addColorStop(0, isTrail ? '#34d399' : '#38bdf8');
+      grad.addColorStop(1, isTrail ? '#10b981' : '#f59e0b');
       ctx.beginPath();
       ctx.moveTo(firstXY.x, firstXY.y);
       for (let i = 1; i < points.length; i++) {
@@ -207,17 +212,21 @@ function LiveRouteCanvas({
     const curr = toXY(points[points.length - 1]);
     ctx.beginPath();
     ctx.arc(curr.x, curr.y, signalAccuracy && signalAccuracy <= 12 ? 12 : 18, 0, Math.PI * 2);
-    ctx.fillStyle = isRunning ? 'rgba(245, 158, 11, 0.2)' : 'rgba(56, 189, 248, 0.2)';
+    ctx.fillStyle = isRunning
+      ? isTrail
+        ? 'rgba(16, 185, 129, 0.25)'
+        : 'rgba(245, 158, 11, 0.2)'
+      : 'rgba(56, 189, 248, 0.2)';
     ctx.fill();
 
     ctx.beginPath();
     ctx.arc(curr.x, curr.y, 6, 0, Math.PI * 2);
-    ctx.fillStyle = isRunning ? '#f59e0b' : '#38bdf8';
+    ctx.fillStyle = isRunning ? (isTrail ? '#10b981' : '#f59e0b') : '#38bdf8';
     ctx.fill();
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2.2;
     ctx.stroke();
-  }, [points, signalAccuracy, isRunning, expanded]);
+  }, [points, signalAccuracy, isRunning, isTrail, expanded]);
 
   return (
     <canvas
@@ -229,12 +238,14 @@ function LiveRouteCanvas({
 
 export default function LiveTrackerModal({
   shoes,
+  initialWorkoutType = 'Treino',
   onSaveRun,
   onClose,
 }: LiveTrackerModalProps) {
   const { t } = useTranslation();
   const [phase, setPhase] = useState<TrackerPhase>('idle');
-  const [workoutType, setWorkoutType] = useState<Run['type']>('Treino');
+  const [workoutType, setWorkoutType] = useState<Run['type']>(initialWorkoutType);
+  const [autoDetectedTrail, setAutoDetectedTrail] = useState(false);
   const [shoeId, setShoeId] = useState<string>(() => {
     const firstActive = shoes.find(s => s.active);
     return firstActive?.id || '';
@@ -260,7 +271,9 @@ export default function LiveTrackerModal({
   const phaseRef = useRef<TrackerPhase>('idle');
   const watchIdRef = useRef<number | null>(null);
   const lastAcceptedRef = useRef<GpsPoint | null>(null);
+  const refAltitudeRef = useRef<number | null>(null);
   const totalMetersRef = useRef(0);
+  const elevationGainRef = useRef(0);
   const elapsedSecondsRef = useRef(0);
   const activeSegmentStartRef = useRef<number | null>(null);
   const accumulatedMsRef = useRef(0);
@@ -324,8 +337,8 @@ export default function LiveTrackerModal({
         setGpsError('');
 
         if (phaseRef.current !== 'running') {
-          // Still show live preview dot when idle/paused without recording distance
-          if (Number.isFinite(accuracy) && accuracy <= 30 && points.length === 0 && phaseRef.current === 'idle') {
+          // Still show live preview dot when idle without recording distance
+          if (Number.isFinite(accuracy) && accuracy <= 30 && phaseRef.current === 'idle') {
             setPoints([
               {
                 lat: latitude,
@@ -357,8 +370,12 @@ export default function LiveTrackerModal({
         setTotalMeters(nextTotalMeters);
         setPoints(prev => [...prev, candidate]);
 
-        if (check.elevationDeltaMeters > 0) {
-          setElevationGain(prev => prev + check.elevationDeltaMeters);
+        // Hysteresis elevation gain tracking (accurately captures gradual sustained climbs)
+        const elevStep = computeElevationGainStep(refAltitudeRef.current, candidate.altitude, 3, 40);
+        refAltitudeRef.current = elevStep.nextRefAltitude;
+        if (elevStep.gainMeters > 0) {
+          elevationGainRef.current += elevStep.gainMeters;
+          setElevationGain(elevationGainRef.current);
         }
 
         // Update rolling instant pace window
@@ -411,7 +428,7 @@ export default function LiveTrackerModal({
         timeout: 15000,
       }
     );
-  }, [points.length, t]);
+  }, [t]);
 
   // Smooth stopwatch tick while running
   useEffect(() => {
@@ -452,7 +469,9 @@ export default function LiveTrackerModal({
     activeSegmentStartRef.current = Date.now();
     accumulatedMsRef.current = 0;
     lastAcceptedRef.current = null;
+    refAltitudeRef.current = null;
     totalMetersRef.current = 0;
+    elevationGainRef.current = 0;
     elapsedSecondsRef.current = 0;
     lastSplitMetersRef.current = 0;
     lastSplitSecRef.current = 0;
@@ -463,6 +482,7 @@ export default function LiveTrackerModal({
     setElapsedSeconds(0);
     setElevationGain(0);
     setInstantPaceSec(0);
+    setAutoDetectedTrail(false);
     setDiscardWarn(false);
     setPhase('running');
     startGpsWatch();
@@ -480,8 +500,9 @@ export default function LiveTrackerModal({
 
   const handleResume = () => {
     activeSegmentStartRef.current = Date.now();
-    // Break segment jump risk by clearing previous accepted point timestamp check gracefully
+    // Break segment jump risk by clearing previous accepted point & altitude ref gracefully
     lastAcceptedRef.current = null;
+    refAltitudeRef.current = null;
     recentSamplesRef.current = [];
     setInstantPaceSec(0);
     setPhase('running');
@@ -495,6 +516,17 @@ export default function LiveTrackerModal({
         accumulatedMsRef.current += Date.now() - activeSegmentStartRef.current;
         activeSegmentStartRef.current = null;
       }
+    }
+    // Auto-detect Trail criterion (>= 100m D+ and >= 15m/km) if user left default 'Treino'
+    const currentKm = totalMetersRef.current / 1000;
+    const currentElev = Math.round(elevationGainRef.current);
+    if (
+      workoutType === 'Treino' &&
+      currentElev >= 100 &&
+      (currentKm > 0 ? currentElev / currentKm >= 15 : true)
+    ) {
+      setWorkoutType('Trail');
+      setAutoDetectedTrail(true);
     }
     setDiscardWarn(false);
     setPhase('confirm_finish');
@@ -529,6 +561,14 @@ export default function LiveTrackerModal({
   const distanceKm = totalMeters / 1000;
   const avgPaceSec = distanceKm >= 0.02 && elapsedSeconds > 0 ? elapsedSeconds / distanceKm : 0;
   const displayedPaceSec = paceMode === 'instant' && instantPaceSec > 0 ? instantPaceSec : avgPaceSec;
+  const roundedElevation = Math.round(elevationGain);
+  const liveGapPaceSec = useMemo(
+    () => (roundedElevation >= 10 && avgPaceSec > 0 ? computeLiveGapPaceSeconds(avgPaceSec, distanceKm, roundedElevation) : undefined),
+    [avgPaceSec, distanceKm, roundedElevation]
+  );
+  const equivalentKm = roundedElevation >= 10 ? distanceKm + roundedElevation / 100 : undefined;
+  const elevationPerKm = roundedElevation >= 10 && distanceKm > 0.05 ? Math.round(roundedElevation / distanceKm) : 0;
+  const isTrailMode = workoutType === 'Trail';
   const signalInfo = useMemo(() => getGpsSignalInfo(signalAccuracy), [signalAccuracy]);
 
   const canSave = distanceKm >= 0.01 && Math.round(elapsedSeconds) >= 5;
@@ -539,6 +579,11 @@ export default function LiveTrackerModal({
     const roundedTimeSec = Math.max(1, Math.round(elapsedSeconds));
     const finalDistKm = Number(distanceKm.toFixed(2));
     const finalPaceSec = Math.max(1, Math.round(roundedTimeSec / finalDistKm));
+    const finalElevation = elevationGain >= 1 ? Math.round(elevationGain) : undefined;
+    const finalGapPace =
+      finalElevation && finalElevation > 0
+        ? computeLiveGapPaceSeconds(finalPaceSec, finalDistKm, finalElevation)
+        : undefined;
     const polyline = encodePolyline(points.map(p => ({ lat: p.lat, lng: p.lng })));
 
     // Append final partial lap if there's meaningful remaining distance (> 100m)
@@ -562,7 +607,8 @@ export default function LiveTrackerModal({
       timeSeconds: roundedTimeSec,
       paceSeconds: finalPaceSec,
       type: workoutType,
-      ...(elevationGain >= 1 ? { elevationGain: Math.round(elevationGain) } : {}),
+      ...(finalElevation !== undefined ? { elevationGain: finalElevation } : {}),
+      ...(finalGapPace !== undefined ? { gapPaceSeconds: finalGapPace } : {}),
       ...(polyline ? { summaryPolyline: polyline } : {}),
       ...(shoeId ? { shoeId } : {}),
       ...(notes.trim() ? { notes: notes.trim().slice(0, 500) } : {}),
@@ -666,6 +712,7 @@ export default function LiveTrackerModal({
             points={points}
             signalAccuracy={signalAccuracy}
             isRunning={phase === 'running'}
+            isTrail={isTrailMode}
             expanded={mapExpanded}
           />
           <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
@@ -723,6 +770,11 @@ export default function LiveTrackerModal({
                 <span className="text-xl font-black text-amber-400 tabular-nums">
                   {formatKmDisplay(distanceKm)} <span className="text-xs font-bold text-slate-300">km</span>
                 </span>
+                {equivalentKm !== undefined && (
+                  <span className="block text-[10px] font-bold text-emerald-300 mt-0.5">
+                    Eq. {formatKmDisplay(equivalentKm)} km (Naismith)
+                  </span>
+                )}
               </div>
               <div className="bg-[#101830] rounded-2xl p-3 border border-white/10">
                 <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">
@@ -739,16 +791,33 @@ export default function LiveTrackerModal({
                 <span className="text-lg font-extrabold text-sky-300 tabular-nums">
                   {formatPaceDisplay(avgPaceSec)}<span className="text-[11px] font-semibold text-slate-400">/km</span>
                 </span>
+                {liveGapPaceSec !== undefined && (
+                  <span className="block text-[10px] font-bold text-emerald-300 mt-0.5">
+                    GAP {formatPaceDisplay(liveGapPaceSec)}/km
+                  </span>
+                )}
               </div>
               <div className="bg-[#101830] rounded-2xl p-3 border border-white/10">
                 <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">
                   {t('liveGps.elevation')}
                 </span>
                 <span className="text-lg font-extrabold text-emerald-300 tabular-nums">
-                  +{Math.round(elevationGain)} m
+                  +{roundedElevation} m
                 </span>
+                {elevationPerKm > 0 && (
+                  <span className="block text-[10px] font-semibold text-slate-400 mt-0.5">
+                    {elevationPerKm} m/km
+                  </span>
+                )}
               </div>
             </div>
+
+            {autoDetectedTrail && workoutType === 'Trail' && (
+              <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3 py-2 flex items-center gap-2 text-[11px] font-semibold text-emerald-200">
+                <Mountain className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>Treino classificado automaticamente como Trail pela altimetria (D+ ≥ 100 m e ≥ 15 m/km).</span>
+              </div>
+            )}
 
             {/* Workout Type & Shoe */}
             <div className="space-y-2.5">
@@ -760,14 +829,20 @@ export default function LiveTrackerModal({
                   <button
                     key={type}
                     type="button"
-                    onClick={() => setWorkoutType(type)}
-                    className={`py-2 px-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                    onClick={() => {
+                      setWorkoutType(type);
+                      setAutoDetectedTrail(false);
+                    }}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer inline-flex items-center justify-center gap-1 ${
                       workoutType === type
-                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        ? type === 'Trail'
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                          : 'bg-amber-500 text-slate-950 border-amber-400'
                         : 'bg-[#101830] text-slate-300 border-white/10 hover:border-white/25'
                     }`}
                   >
-                    {t(`feed.workoutTypes.${type}`, { defaultValue: type })}
+                    {type === 'Trail' && <Mountain className="w-3 h-3" />}
+                    <span>{t(`workoutTypes.${type}`, { defaultValue: type })}</span>
                   </button>
                 ))}
               </div>
@@ -896,10 +971,26 @@ export default function LiveTrackerModal({
                   D+
                 </span>
                 <span className="block mt-1 text-lg font-black tabular-nums text-emerald-300 leading-tight">
-                  +{Math.round(elevationGain)}m
+                  +{roundedElevation}m
                 </span>
               </div>
             </div>
+
+            {/* Live Trail / Elevation Secondary Bar (GAP & Naismith Equivalent) */}
+            {(liveGapPaceSec !== undefined || equivalentKm !== undefined) && (
+              <div className="flex items-center justify-between gap-2 bg-emerald-500/10 border border-emerald-400/25 rounded-2xl px-3.5 py-2 text-[11px]">
+                {liveGapPaceSec !== undefined && (
+                  <span className="font-bold text-emerald-200 tabular-nums">
+                    GAP: <strong className="text-emerald-300">{formatPaceDisplay(liveGapPaceSec)}/km</strong>
+                  </span>
+                )}
+                {equivalentKm !== undefined && (
+                  <span className="font-bold text-slate-200 tabular-nums">
+                    Eq. Naismith: <strong className="text-amber-300">{formatKmDisplay(equivalentKm)} km</strong>
+                  </span>
+                )}
+              </div>
+            )}
 
             {/* Auto 1 km Splits */}
             {laps.length > 0 && (
@@ -936,13 +1027,16 @@ export default function LiveTrackerModal({
                         key={type}
                         type="button"
                         onClick={() => setWorkoutType(type)}
-                        className={`py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                        className={`py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer inline-flex items-center justify-center gap-1 ${
                           workoutType === type
-                            ? 'bg-amber-500 text-slate-950 border-amber-400'
+                            ? type === 'Trail'
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                              : 'bg-amber-500 text-slate-950 border-amber-400'
                             : 'bg-[#101830] text-slate-300 border-white/10 hover:border-white/25'
                         }`}
                       >
-                        {t(`feed.workoutTypes.${type}`, { defaultValue: type })}
+                        {type === 'Trail' && <Mountain className="w-3 h-3" />}
+                        <span>{t(`workoutTypes.${type}`, { defaultValue: type })}</span>
                       </button>
                     ))}
                   </div>

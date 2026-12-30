@@ -93,6 +93,53 @@ export function shouldAcceptGpsPoint(
 }
 
 /**
+ * Hysteresis-based elevation gain filter (mirrors GPX parser behavior):
+ * Accumulates sustained climbs across many small GPS altitude steps without
+ * counting sub-threshold GPS altitude noise or impossible vertical spikes.
+ */
+export function computeElevationGainStep(
+  refAltitude: number | null,
+  nextAltitude: number | null,
+  thresholdMeters = 3,
+  maxJumpMeters = 40
+): { gainMeters: number; nextRefAltitude: number | null } {
+  if (typeof nextAltitude !== 'number' || !Number.isFinite(nextAltitude) || nextAltitude < -500 || nextAltitude > 9000) {
+    return { gainMeters: 0, nextRefAltitude: refAltitude };
+  }
+  if (refAltitude === null) {
+    return { gainMeters: 0, nextRefAltitude: nextAltitude };
+  }
+  const diff = nextAltitude - refAltitude;
+  if (Math.abs(diff) > maxJumpMeters) {
+    // Discard sudden GPS altitude teleport glitch without corrupting reference
+    return { gainMeters: 0, nextRefAltitude: refAltitude };
+  }
+  if (diff >= thresholdMeters) {
+    return { gainMeters: diff, nextRefAltitude: nextAltitude };
+  }
+  if (diff <= -thresholdMeters) {
+    return { gainMeters: 0, nextRefAltitude: nextAltitude };
+  }
+  return { gainMeters: 0, nextRefAltitude: refAltitude };
+}
+
+/**
+ * Computes Grade Adjusted Pace (GAP) in seconds/km from raw pace, distance (km), and elevation gain (m).
+ */
+export function computeLiveGapPaceSeconds(
+  paceSeconds: number,
+  distanceKm: number,
+  elevationGainMeters: number
+): number | undefined {
+  if (!Number.isFinite(paceSeconds) || paceSeconds <= 0 || distanceKm <= 0 || elevationGainMeters <= 0) {
+    return undefined;
+  }
+  const gradePercent = (elevationGainMeters / (distanceKm * 1000)) * 100;
+  const factor = Math.min(0.45, 0.035 * Math.max(0, gradePercent));
+  return Math.max(120, Math.round(paceSeconds * (1 - factor)));
+}
+
+/**
  * Rolling instant pace (seconds per km) computed over recent GPS samples.
  */
 export function computeInstantPaceSeconds(

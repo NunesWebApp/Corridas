@@ -7,6 +7,9 @@ import { registerStravaRoutes } from './server/stravaRoutes.ts';
 import { registerTelemetryAndSyncRoutes } from './server/telemetrySyncRoutes.ts';
 import { registerPushRoutes, sendPushToInstallation } from './server/pushRoutes.ts';
 import { registerCloudRunsRoutes } from './server/cloudRunsRoutes.ts';
+import { registerFeedRoutes } from './server/feedRoutes.ts';
+import { registerProfileRoutes } from './server/profileRoutes.ts';
+import { registerSocialRoutes } from './server/socialRoutes.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1159,6 +1162,9 @@ async function startServer() {
   registerTelemetryAndSyncRoutes(app);
   registerPushRoutes(app);
   registerCloudRunsRoutes(app);
+  registerFeedRoutes(app);
+  registerProfileRoutes(app);
+  registerSocialRoutes(app);
 
   let aiClient: GoogleGenAI | null = null;
   let aiClientKey = '';

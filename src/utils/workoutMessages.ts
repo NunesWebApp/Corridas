@@ -70,7 +70,7 @@ export function getRandomWorkoutMessage(
   if (normalized === 'prova') {
     key = 'motivation.race';
     icon = 'trophy';
-  } else if (normalized === 'longão' || normalized === 'longao') {
+  } else if (normalized === 'longão' || normalized === 'longao' || normalized === 'trail') {
     key = 'motivation.longRun';
     icon = 'flame';
   } else if (normalized === 'intervalado' || normalized === 'ritmo') {

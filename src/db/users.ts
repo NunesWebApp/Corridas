@@ -4,9 +4,32 @@
  */
 
 import crypto from 'node:crypto';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import { cloudRuns, users } from './schema.ts';
+
+export class CpfConflictError extends Error {
+  constructor() {
+    super('Este CPF já está cadastrado em outra conta.');
+    this.name = 'CpfConflictError';
+  }
+}
+
+export interface UserProfileRecord {
+  name: string;
+  fullName: string;
+  birthDate: string;
+  cpf: string;
+  email: string;
+}
+
+export interface UserProfileUpdate {
+  name?: string | null;
+  fullName?: string | null;
+  birthDate?: string | null;
+  cpf?: string | null;
+  email?: string | null;
+}
 
 export interface CloudRunPayload {
   id: string;
@@ -57,16 +80,88 @@ export async function getOrCreateFirebaseUser(
       .onConflictDoUpdate({
         target: users.uid,
         set: {
-          email: email ?? null,
-          ...(name ? { name } : {}),
+          email: sql`COALESCE(NULLIF(${users.email}, ''), ${email ?? null})`,
+          name: sql`COALESCE(NULLIF(${users.name}, ''), ${name ?? null})`,
           ...(profilePicture ? { profilePicture } : {}),
         },
       })
       .returning();
     return result[0];
   } catch (error) {
-    console.error('Database user upsert failed:', error);
+    console.error('Database user upsert failed');
     throw new Error('Falha ao consultar a conta no banco de dados.', { cause: error });
+  }
+}
+
+export async function getUserProfileByUid(uid: string): Promise<UserProfileRecord | null> {
+  try {
+    const rows = await db
+      .select({
+        name: users.name,
+        fullName: users.fullName,
+        birthDate: users.birthDate,
+        cpf: users.cpf,
+        email: users.email,
+      })
+      .from(users)
+      .where(eq(users.uid, uid))
+      .limit(1);
+
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      name: row.name ?? '',
+      fullName: row.fullName ?? '',
+      birthDate: row.birthDate ?? '',
+      cpf: row.cpf ?? '',
+      email: row.email ?? '',
+    };
+  } catch (error) {
+    console.error('Database profile fetch failed');
+    throw new Error('Falha ao carregar o perfil do atleta.', { cause: error });
+  }
+}
+
+export async function updateUserProfileByUid(
+  uid: string,
+  payload: UserProfileUpdate
+): Promise<UserProfileRecord | null> {
+  try {
+    const rows = await db
+      .update(users)
+      .set({
+        name: payload.name ?? null,
+        fullName: payload.fullName ?? null,
+        birthDate: payload.birthDate || null,
+        cpf: payload.cpf || null,
+        email: payload.email || null,
+      })
+      .where(eq(users.uid, uid))
+      .returning({
+        name: users.name,
+        fullName: users.fullName,
+        birthDate: users.birthDate,
+        cpf: users.cpf,
+        email: users.email,
+      });
+
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      name: row.name ?? '',
+      fullName: row.fullName ?? '',
+      birthDate: row.birthDate ?? '',
+      cpf: row.cpf ?? '',
+      email: row.email ?? '',
+    };
+  } catch (error: any) {
+    const pgCode = error?.code ?? error?.cause?.code;
+    const constraint = String(error?.constraint ?? error?.cause?.constraint ?? '');
+    if (pgCode === '23505' && constraint.includes('cpf')) {
+      throw new CpfConflictError();
+    }
+    console.error('Database profile update failed');
+    throw new Error('Falha ao salvar o perfil do atleta.', { cause: error });
   }
 }
 

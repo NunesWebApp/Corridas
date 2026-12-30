@@ -11,6 +11,7 @@ import {
   Check,
   ImagePlus,
   Loader2,
+  Lock,
   Move,
   RotateCcw,
   Share2,
@@ -19,7 +20,12 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { getAthleteInitials, type AthleteMeta } from '../utils/athleteProfile';
+import {
+  getAthleteInitials,
+  saveRemoteAthleteProfile,
+  type AthleteMeta,
+} from '../utils/athleteProfile';
+import { formatCPF, isValidCPF, unformatCPF } from '../utils/cpf';
 import { isSafeAvatarUrl } from '../utils/photoStore';
 
 interface AthleteProfileModalProps {
@@ -54,8 +60,15 @@ export default function AthleteProfileModal({
   const { t, i18n } = useTranslation();
   const currentLang = normalizeAppLanguage(i18n.resolvedLanguage || i18n.language);
   const [name, setName] = useState(meta.name);
+  const [fullName, setFullName] = useState(meta.fullName || '');
+  const [birthDate, setBirthDate] = useState(meta.birthDate || '');
+  const [cpf, setCpf] = useState(formatCPF(meta.cpf || ''));
+  const [email, setEmail] = useState(meta.email || '');
+  const [cpfError, setCpfError] = useState('');
+  const [emailError, setEmailError] = useState('');
   const [showOnShareCard, setShowOnShareCard] = useState(meta.showOnShareCard);
   const [saving, setSaving] = useState(false);
+  const [savingDetails, setSavingDetails] = useState(false);
   const [loadingStrava, setLoadingStrava] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -295,12 +308,54 @@ export default function AthleteProfileModal({
     }
   };
 
-  const handleSaveDetails = () => {
-    onSaveMeta({
+  const handleCpfChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setCpf(formatCPF(e.target.value));
+    if (cpfError) setCpfError('');
+  };
+
+  const handleSaveDetails = async () => {
+    setError('');
+    setCpfError('');
+    setEmailError('');
+
+    const cleanCpf = unformatCPF(cpf);
+    if (cleanCpf.length > 0 && !isValidCPF(cleanCpf)) {
+      setCpfError('CPF inválido. Verifique os dígitos informados.');
+      return;
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail.length > 0 && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setEmailError('Informe um endereço de e-mail válido.');
+      return;
+    }
+
+    const nextMeta: AthleteMeta = {
       name: name.trim().slice(0, 40),
+      fullName: fullName.trim().slice(0, 120),
+      birthDate: birthDate.trim().slice(0, 10),
+      cpf: cleanCpf,
+      email: cleanEmail.slice(0, 160),
       showOnShareCard,
-    });
-    onClose();
+    };
+
+    setSavingDetails(true);
+    try {
+      const remoteResult = await saveRemoteAthleteProfile(nextMeta);
+      if (!remoteResult.ok) {
+        if (remoteResult.status === 409) {
+          setCpfError(remoteResult.error);
+        } else {
+          setError(remoteResult.error);
+        }
+        return;
+      }
+
+      onSaveMeta(nextMeta);
+      onClose();
+    } finally {
+      setSavingDetails(false);
+    }
   };
 
   const initials = getAthleteInitials(name || stravaAthleteName || '');
@@ -516,11 +571,16 @@ export default function AthleteProfileModal({
             </div>
           </div>
 
-          {/* Display name */}
+          {/* Display name (Public in Feed) */}
           <div className="space-y-1.5">
-            <label htmlFor="athlete-display-name" className="text-xs font-bold text-slate-700 block">
-              {t('profile.nameLabel')}
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="athlete-display-name" className="text-xs font-bold text-slate-700 block">
+                {t('profile.nameLabel')}
+              </label>
+              <span className="text-[10px] font-semibold text-blue-600">
+                Público no Feed
+              </span>
+            </div>
             <input
               id="athlete-display-name"
               type="text"
@@ -530,6 +590,97 @@ export default function AthleteProfileModal({
               placeholder={stravaAthleteName || t('profile.namePlaceholder')}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
             />
+          </div>
+
+          {/* Private registration details */}
+          <div className="space-y-3 pt-1 border-t border-slate-100">
+            <div className="flex items-start gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2">
+              <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+              <p className="text-[11px] text-slate-600 leading-snug">
+                Apenas o <span className="font-bold text-slate-800">Nome de Exibição</span> aparece nas interações do Feed. Nome completo, CPF, data de nascimento e e-mail são privados.
+              </p>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="athlete-full-name" className="text-xs font-bold text-slate-700 block">
+                Nome Completo
+              </label>
+              <input
+                id="athlete-full-name"
+                type="text"
+                maxLength={120}
+                value={fullName}
+                onChange={e => setFullName(e.target.value)}
+                placeholder="Ex: Maria Aparecida Silva"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label htmlFor="athlete-birth-date" className="text-xs font-bold text-slate-700 block">
+                  Data de Nascimento
+                </label>
+                <input
+                  id="athlete-birth-date"
+                  type="date"
+                  min="1900-01-01"
+                  max={new Date().toISOString().slice(0, 10)}
+                  value={birthDate}
+                  onChange={e => setBirthDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="athlete-cpf" className="text-xs font-bold text-slate-700 block">
+                  CPF
+                </label>
+                <input
+                  id="athlete-cpf"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={14}
+                  value={cpf}
+                  onChange={handleCpfChange}
+                  placeholder="000.000.000-00"
+                  className={`w-full rounded-xl border bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                    cpfError
+                      ? 'border-rose-400 focus:ring-rose-500/25 focus:border-rose-500'
+                      : 'border-slate-200 focus:ring-blue-500/30 focus:border-blue-500'
+                  }`}
+                />
+                {cpfError && (
+                  <p className="text-[11px] font-medium text-rose-600 leading-tight">{cpfError}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="athlete-email" className="text-xs font-bold text-slate-700 block">
+                E-mail
+              </label>
+              <input
+                id="athlete-email"
+                type="email"
+                maxLength={160}
+                value={email}
+                onChange={e => {
+                  setEmail(e.target.value);
+                  if (emailError) setEmailError('');
+                }}
+                placeholder="seu.email@exemplo.com"
+                className={`w-full rounded-xl border bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                  emailError
+                    ? 'border-rose-400 focus:ring-rose-500/25 focus:border-rose-500'
+                    : 'border-slate-200 focus:ring-blue-500/30 focus:border-blue-500'
+                }`}
+              />
+              {emailError && (
+                <p className="text-[11px] font-medium text-rose-600 leading-tight">{emailError}</p>
+              )}
+            </div>
           </div>
 
           {/* Share card badge toggle */}
@@ -570,10 +721,12 @@ export default function AthleteProfileModal({
           {/* Save button */}
           <button
             type="button"
-            onClick={handleSaveDetails}
-            className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition-colors cursor-pointer"
+            disabled={savingDetails || saving}
+            onClick={() => void handleSaveDetails()}
+            className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold text-xs shadow-sm transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
           >
-            {t('profile.doneBtn')}
+            {savingDetails && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{t('profile.doneBtn')}</span>
           </button>
         </div>
       </div>

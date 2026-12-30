@@ -7,6 +7,8 @@ import type { Run, UserProfile } from '../App';
 import type { RunPhoto } from './photoStore';
 import { BADGE_DEFINITIONS } from '../components/BadgesModal';
 import { SPONSORS, type SponsorItem } from '../data/sponsors';
+import { getOrCreateInstallationId } from './offlineSync';
+import { auth } from '../lib/firebase';
 
 export type FeedItemType =
   | 'run_activity'
@@ -19,6 +21,7 @@ export type FeedReactionKey = 'fire' | 'lightning' | 'muscle' | 'run';
 
 export interface FeedComment {
   id: string;
+  authorId?: string;
   authorName: string;
   authorAvatarUrl?: string;
   text: string;
@@ -105,7 +108,9 @@ export function isSafeFeedImageUrl(url: unknown): url is string {
 }
 
 export function isTrailRunForDisplay(run: Run): boolean {
-  const hasElevation = typeof run.elevationGain === 'number' && run.elevationGain >= 40;
+  const distanceKm = typeof run.distance === 'number' ? run.distance : 0;
+  const elevation = typeof run.elevationGain === 'number' ? run.elevationGain : 0;
+  const hasElevation = elevation >= 100 && (distanceKm > 0 ? elevation / distanceKm >= 15 : true);
   const rawType = String(run.type || '');
   const notesNormalized = String(run.notes || '')
     .toLowerCase()
@@ -187,6 +192,182 @@ export function saveFeedInteractions(map: FeedInteractionsMap): void {
     localStorage.setItem(FEED_INTERACTIONS_STORAGE_KEY, JSON.stringify(map));
   } catch {
     // ignore storage quota errors gracefully
+  }
+}
+
+export function getFeedActorIdSync(): string {
+  const fbUser = auth.currentUser;
+  if (fbUser?.uid) {
+    return `fb:${fbUser.uid}`;
+  }
+  const instId = getOrCreateInstallationId();
+  return instId ? `inst:${instId}` : 'anon-local';
+}
+
+async function buildFeedRequestContext(explicitUserId?: string): Promise<{
+  actorId: string;
+  headers: Record<string, string>;
+}> {
+  const headers: Record<string, string> = {};
+  try {
+    await auth.authStateReady();
+    const fbUser = auth.currentUser;
+    if (fbUser) {
+      const token = await fbUser.getIdToken();
+      headers['Authorization'] = `Bearer ${token}`;
+      return { actorId: `fb:${fbUser.uid}`, headers };
+    }
+  } catch {
+    // Fall back to installation ID if Firebase Auth is not active
+  }
+  const fallbackId = explicitUserId || getFeedActorIdSync();
+  return { actorId: fallbackId, headers };
+}
+
+interface RemoteInteractionsResponse {
+  reactions?: Array<{ feed_item_id: string; reaction_type: string; count: number }>;
+  comments?: Array<{
+    id: string;
+    feed_item_id: string;
+    author_id?: string;
+    author_name: string;
+    author_avatar_url?: string | null;
+    text: string;
+    created_at: string;
+  }>;
+  userReactions?: Array<{ feed_item_id: string; reaction_type: string }>;
+  offline?: boolean;
+}
+
+const VALID_REACTION_KEYS: ReadonlySet<string> = new Set(['fire', 'lightning', 'muscle', 'run']);
+
+/**
+ * Loads aggregated feed reactions and comments from the backend API,
+ * updating the localStorage cache and falling back to local cache when offline.
+ */
+export async function fetchRemoteFeedInteractions(
+  feedItemId?: string
+): Promise<FeedInteractionsMap> {
+  try {
+    const { actorId, headers } = await buildFeedRequestContext();
+    const params = new URLSearchParams();
+    if (feedItemId) params.set('feedItemId', feedItemId);
+    if (!headers['Authorization'] && actorId) {
+      params.set('userId', actorId);
+    }
+    const qs = params.toString();
+    const resp = await fetch(`/api/feed/interactions${qs ? `?${qs}` : ''}`, {
+      headers,
+      credentials: 'include',
+    });
+    if (!resp.ok) return loadFeedInteractions();
+
+    const data = (await resp.json()) as RemoteInteractionsResponse;
+    if (data.offline) return loadFeedInteractions();
+
+    const map: FeedInteractionsMap = {};
+
+    for (const r of data.reactions || []) {
+      if (!r?.feed_item_id || !VALID_REACTION_KEYS.has(r.reaction_type)) continue;
+      if (!map[r.feed_item_id]) {
+        map[r.feed_item_id] = { reactions: emptyReactions(), comments: [] };
+      }
+      map[r.feed_item_id].reactions[r.reaction_type as FeedReactionKey] = Number(r.count) || 0;
+    }
+
+    for (const ur of data.userReactions || []) {
+      if (!ur?.feed_item_id || !VALID_REACTION_KEYS.has(ur.reaction_type)) continue;
+      if (!map[ur.feed_item_id]) {
+        map[ur.feed_item_id] = { reactions: emptyReactions(), comments: [] };
+      }
+      map[ur.feed_item_id].reactions.userReactedWith = ur.reaction_type as FeedReactionKey;
+    }
+
+    for (const c of data.comments || []) {
+      if (!c?.feed_item_id || !c.id || !c.text) continue;
+      if (!map[c.feed_item_id]) {
+        map[c.feed_item_id] = { reactions: emptyReactions(), comments: [] };
+      }
+      map[c.feed_item_id].comments.push({
+        id: c.id,
+        authorId: c.author_id || undefined,
+        authorName: c.author_name || 'Atleta',
+        authorAvatarUrl:
+          c.author_avatar_url && isSafeFeedImageUrl(c.author_avatar_url)
+            ? c.author_avatar_url
+            : undefined,
+        text: c.text,
+        createdAt: c.created_at || new Date().toISOString(),
+      });
+    }
+
+    saveFeedInteractions(map);
+    return map;
+  } catch {
+    return loadFeedInteractions();
+  }
+}
+
+export async function sendRemoteReaction(
+  feedItemId: string,
+  reactionKey: FeedReactionKey,
+  userId?: string
+): Promise<boolean> {
+  try {
+    const { actorId, headers } = await buildFeedRequestContext(userId);
+    const resp = await fetch('/api/feed/react', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ feedItemId, reactionType: reactionKey, userId: actorId }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function sendRemoteComment(
+  feedItemId: string,
+  comment: FeedComment,
+  authorId?: string
+): Promise<boolean> {
+  try {
+    const { actorId, headers } = await buildFeedRequestContext(authorId);
+    const resp = await fetch('/api/feed/comment', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        id: comment.id,
+        feedItemId,
+        authorId: actorId,
+        authorName: comment.authorName,
+        authorAvatarUrl: comment.authorAvatarUrl,
+        text: comment.text,
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteRemoteComment(
+  commentId: string,
+  authorId?: string
+): Promise<boolean> {
+  try {
+    const { actorId, headers } = await buildFeedRequestContext(authorId);
+    const qs = headers['Authorization'] ? '' : `?authorId=${encodeURIComponent(actorId)}`;
+    const resp = await fetch(`/api/feed/comment/${encodeURIComponent(commentId)}${qs}`, {
+      method: 'DELETE',
+      headers,
+      credentials: 'include',
+    });
+    return resp.ok;
+  } catch {
+    return false;
   }
 }
 
