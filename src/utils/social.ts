@@ -23,6 +23,7 @@ export interface PublicAthleteSummary {
   avatarUrl?: string;
   runsCount: number;
   isFriend: boolean;
+  isSelf?: boolean;
   since?: string;
 }
 

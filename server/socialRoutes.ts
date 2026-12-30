@@ -155,7 +155,6 @@ export function registerSocialRoutes(app: Express): void {
                  'áàãâäéèêëíìîïóòõôöúùûüçñ',
                  'aaaaaeeeeiiiiooooouuuucn'
                ) LIKE $1 ESCAPE '\\'
-               AND ($2::text IS NULL OR u.id <> $2)
              ORDER BY runs_count DESC, u.name ASC
              LIMIT 30`
           : `SELECT
@@ -172,7 +171,7 @@ export function registerSocialRoutes(app: Express): void {
                AND ($1::text IS NULL OR u.id <> $1)
              ORDER BY runs_count DESC, u.created_at DESC
              LIMIT 25`,
-        normalized ? [pattern, caller?.id ?? null] : [caller?.id ?? null]
+        normalized ? [pattern] : [caller?.id ?? null]
       );
 
       let friendSet = new Set<string>();
@@ -193,6 +192,7 @@ export function registerSocialRoutes(app: Express): void {
           avatarUrl: row.profile_picture || undefined,
           runsCount: Number(row.runs_count) || 0,
           isFriend: friendSet.has(row.id),
+          isSelf: Boolean(caller && row.id === caller.id),
         })),
       });
     } catch {

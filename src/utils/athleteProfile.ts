@@ -90,6 +90,29 @@ async function sessionProfileFetch(input: string, init: RequestInit = {}): Promi
   return fetch(input, { ...init, headers, credentials: 'include' });
 }
 
+export async function checkRemoteProfileSession(): Promise<{
+  authenticated: boolean;
+  provider?: 'firebase' | 'strava';
+}> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { authenticated: false };
+  }
+  try {
+    const res = await sessionProfileFetch('/api/profile', { method: 'GET' });
+    if (!res.ok) return { authenticated: false };
+    const data = (await res.json()) as {
+      authenticated?: boolean;
+      provider?: 'firebase' | 'strava';
+    };
+    return {
+      authenticated: data.authenticated !== false,
+      provider: data.provider,
+    };
+  } catch {
+    return { authenticated: false };
+  }
+}
+
 export async function fetchRemoteAthleteProfile(): Promise<Partial<AthleteMeta> | null> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
   try {
@@ -148,7 +171,7 @@ export function hasPendingAthleteProfileSync(): boolean {
 }
 
 export type SaveRemoteProfileResult =
-  | { ok: true; synced: boolean }
+  | { ok: true; synced: boolean; requiresAuth?: boolean }
   | { ok: false; status: number; error: string };
 
 export async function saveRemoteAthleteProfile(meta: AthleteMeta): Promise<SaveRemoteProfileResult> {
@@ -170,7 +193,7 @@ export async function saveRemoteAthleteProfile(meta: AthleteMeta): Promise<SaveR
     if (res.status === 401) {
       // User is neither signed into Google nor connected to Strava yet; keep local save and sync once signed in
       setPendingAthleteProfileSync(true);
-      return { ok: true, synced: false };
+      return { ok: true, synced: false, requiresAuth: true };
     }
     if (!res.ok) {
       let message = 'Não foi possível salvar os dados na sua conta.';

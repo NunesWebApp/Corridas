@@ -417,6 +417,7 @@ export default function FeedTab({
   const [searchResults, setSearchResults] = useState<PublicAthleteSummary[]>([]);
   const [searchingAthletes, setSearchingAthletes] = useState(false);
   const [myCloudUserId, setMyCloudUserId] = useState<string | null>(null);
+  const [cloudAuthChecked, setCloudAuthChecked] = useState(false);
   const [friendIds, setFriendIds] = useState<string[]>(() => getStoredFriends());
   const [togglingFriendId, setTogglingFriendId] = useState<string | null>(null);
   const [viewsList, setViewsList] = useState<FeedViewerRecord[]>(() => getFeedViews());
@@ -466,6 +467,7 @@ export default function FeedTab({
       fetchSocialNotifications(),
     ]);
     setMyCloudUserId(friendsRes.currentUserId ?? null);
+    setCloudAuthChecked(true);
     setFriendIds(friendsRes.friendIds);
     setViewsList(viewsRes);
     setNotifications(notifsRes.notifications);
@@ -581,7 +583,7 @@ export default function FeedTab({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchQuery, isSearchOpen, searchRefreshTick]);
+  }, [searchQuery, isSearchOpen, searchRefreshTick, athleteName]);
 
   const unreadNotificationsCount = useMemo(
     () => notifications.filter((n) => !n.readAt).length,
@@ -1102,9 +1104,12 @@ export default function FeedTab({
 
   return (
     <div className="space-y-4 animate-in fade-in">
-      {/* Banner de Aviso de Perfil Incompleto (Online e Offline) */}
+      {/* Banner de Aviso de Perfil Incompleto ou Não Sincronizado na Nuvem */}
       <ProfileCompletionNotice
         isProfileComplete={isProfileComplete}
+        isCloudAuthenticated={Boolean(myCloudUserId)}
+        cloudAuthChecked={cloudAuthChecked}
+        onQuickGoogleSignIn={handleQuickGoogleSignIn}
         onOpenProfileModal={onOpenProfile}
       />
 
@@ -1274,12 +1279,13 @@ export default function FeedTab({
             ) : searchResults.length === 0 ? (
               <p className="text-xs text-slate-500 text-center py-3 px-2 leading-relaxed">
                 {searchQuery.trim()
-                  ? 'Nenhum atleta encontrado com esse nome de exibição.'
+                  ? 'Nenhum atleta encontrado com esse nome de exibição. Para aparecer na busca, o atleta precisa estar conectado com Google ou Strava.'
                   : 'Nenhum outro atleta cadastrado ainda. Outros corredores aparecem aqui assim que entrarem com Google ou Strava.'}
               </p>
             ) : (
               <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
                 {searchResults.map((athlete) => {
+                  const isSelf = Boolean(athlete.isSelf || (myCloudUserId && athlete.id === myCloudUserId));
                   const isFriendNow = friendIds.includes(athlete.id) || athlete.isFriend;
                   const busy = togglingFriendId === athlete.id;
                   return (
@@ -1289,7 +1295,13 @@ export default function FeedTab({
                     >
                       <button
                         type="button"
-                        onClick={() => void handleOpenAthleteFeed(athlete.id)}
+                        onClick={() => {
+                          if (isSelf) {
+                            setIsSearchOpen(false);
+                          } else {
+                            void handleOpenAthleteFeed(athlete.id);
+                          }
+                        }}
                         className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
                       >
                         <AvatarCircle avatarUrl={athlete.avatarUrl} name={athlete.name} size="sm" />
@@ -1305,37 +1317,46 @@ export default function FeedTab({
                       </button>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handleOpenAthleteFeed(athlete.id)}
-                          className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
-                        >
-                          Ver Feed
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleToggleFriend(athlete.id, athlete.name)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
-                            isFriendNow
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                              : 'bg-blue-600 text-white hover:bg-blue-700'
-                          }`}
-                        >
-                          {busy ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : isFriendNow ? (
-                            <>
-                              <UserCheck className="w-3 h-3" />
-                              <span>Amigos</span>
-                            </>
-                          ) : (
-                            <>
-                              <UserPlus className="w-3 h-3" />
-                              <span>Adicionar</span>
-                            </>
-                          )}
-                        </button>
+                        {isSelf ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold">
+                            <Check className="w-3 h-3" />
+                            <span>Você · Visível</span>
+                          </span>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenAthleteFeed(athlete.id)}
+                              className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+                            >
+                              Ver Feed
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleToggleFriend(athlete.id, athlete.name)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${
+                                isFriendNow
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-blue-600 text-white hover:bg-blue-700'
+                              }`}
+                            >
+                              {busy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : isFriendNow ? (
+                                <>
+                                  <UserCheck className="w-3 h-3" />
+                                  <span>Amigos</span>
+                                </>
+                              ) : (
+                                <>
+                                  <UserPlus className="w-3 h-3" />
+                                  <span>Adicionar</span>
+                                </>
+                              )}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   );

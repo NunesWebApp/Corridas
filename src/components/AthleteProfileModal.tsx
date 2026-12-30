@@ -6,12 +6,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { normalizeAppLanguage } from '../i18n';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   Camera,
   Check,
+  CheckCircle2,
+  CloudOff,
   ImagePlus,
   Loader2,
   Lock,
+  LogIn,
   Move,
   RotateCcw,
   Share2,
@@ -20,7 +24,9 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import { auth, signInWithGoogle } from '../lib/firebase';
 import {
+  checkRemoteProfileSession,
   getAthleteInitials,
   saveRemoteAthleteProfile,
   type AthleteMeta,
@@ -70,8 +76,40 @@ export default function AthleteProfileModal({
   const [saving, setSaving] = useState(false);
   const [savingDetails, setSavingDetails] = useState(false);
   const [loadingStrava, setLoadingStrava] = useState(false);
+  const [signingInGoogle, setSigningInGoogle] = useState(false);
+  const [cloudSession, setCloudSession] = useState<{
+    checked: boolean;
+    authenticated: boolean;
+    provider?: 'firebase' | 'strava';
+  }>({ checked: false, authenticated: false });
+  const [savedLocalOnly, setSavedLocalOnly] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const refreshSession = async () => {
+      const status = await checkRemoteProfileSession();
+      if (!active) return;
+      setCloudSession({
+        checked: true,
+        authenticated: status.authenticated,
+        provider: status.provider,
+      });
+      if (status.authenticated) {
+        setSavedLocalOnly(false);
+      }
+    };
+
+    void refreshSession();
+    const unsub = onAuthStateChanged(auth, () => {
+      void refreshSession();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   // Cropper state
   const [cropSourceUrl, setCropSourceUrl] = useState<string | null>(null);
@@ -313,6 +351,57 @@ export default function AthleteProfileModal({
     if (cpfError) setCpfError('');
   };
 
+  const buildCurrentMeta = (): AthleteMeta => ({
+    name: name.trim().slice(0, 40),
+    fullName: fullName.trim().slice(0, 120),
+    birthDate: birthDate.trim().slice(0, 10),
+    cpf: unformatCPF(cpf),
+    email: email.trim().toLowerCase().slice(0, 160),
+    showOnShareCard,
+  });
+
+  const handleConnectGoogleAndSync = async () => {
+    if (signingInGoogle) return;
+    setError('');
+    setCpfError('');
+    setEmailError('');
+
+    const cleanCpf = unformatCPF(cpf);
+    if (cleanCpf.length > 0 && !isValidCPF(cleanCpf)) {
+      setCpfError('CPF inválido. Verifique os dígitos informados.');
+      return;
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail.length > 0 && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setEmailError('Informe um endereço de e-mail válido.');
+      return;
+    }
+
+    setSigningInGoogle(true);
+    try {
+      await signInWithGoogle();
+      const nextMeta = buildCurrentMeta();
+      const remoteResult = await saveRemoteAthleteProfile(nextMeta);
+      if (!remoteResult.ok) {
+        if (remoteResult.status === 409) {
+          setCpfError(remoteResult.error);
+        } else {
+          setError(remoteResult.error);
+        }
+        return;
+      }
+      setCloudSession({ checked: true, authenticated: true, provider: 'firebase' });
+      setSavedLocalOnly(false);
+      onSaveMeta(nextMeta);
+      setFeedback('Conta conectada e perfil publicado! Agora outros atletas já podem encontrar você na busca.');
+    } catch {
+      setError('Não foi possível entrar com o Google. Tente novamente.');
+    } finally {
+      setSigningInGoogle(false);
+    }
+  };
+
   const handleSaveDetails = async () => {
     setError('');
     setCpfError('');
@@ -330,14 +419,7 @@ export default function AthleteProfileModal({
       return;
     }
 
-    const nextMeta: AthleteMeta = {
-      name: name.trim().slice(0, 40),
-      fullName: fullName.trim().slice(0, 120),
-      birthDate: birthDate.trim().slice(0, 10),
-      cpf: cleanCpf,
-      email: cleanEmail.slice(0, 160),
-      showOnShareCard,
-    };
+    const nextMeta = buildCurrentMeta();
 
     setSavingDetails(true);
     try {
@@ -352,6 +434,13 @@ export default function AthleteProfileModal({
       }
 
       onSaveMeta(nextMeta);
+
+      if (remoteResult.requiresAuth) {
+        setSavedLocalOnly(true);
+        setCloudSession({ checked: true, authenticated: false });
+        return;
+      }
+
       onClose();
     } finally {
       setSavingDetails(false);
@@ -555,6 +644,44 @@ export default function AthleteProfileModal({
             </div>
           )}
 
+          {/* Cloud account / Athlete directory visibility status */}
+          {cloudSession.checked && (
+            cloudSession.authenticated ? (
+              <div className="flex items-center gap-2 rounded-2xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] text-emerald-800">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="leading-snug">
+                  <strong className="font-bold">
+                    Conta conectada ({cloudSession.provider === 'strava' ? 'Strava' : 'Google'})
+                  </strong>
+                  {' · '}Seu Nome de Exibição fica visível na busca de atletas.
+                </span>
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 space-y-2 text-[11px] text-amber-900">
+                <div className="flex items-start gap-2">
+                  <CloudOff className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="leading-snug">
+                    <strong className="font-bold">Salvo apenas neste aparelho.</strong>{' '}
+                    Entre com Google ou conecte o Strava para publicar seu cadastro na nuvem e aparecer na busca de outros atletas.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={signingInGoogle}
+                  onClick={() => void handleConnectGoogleAndSync()}
+                  className="w-full py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {signingInGoogle ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <LogIn className="w-3.5 h-3.5" />
+                  )}
+                  <span>Entrar com Google e Sincronizar Perfil</span>
+                </button>
+              </div>
+            )
+          )}
+
           {/* Compact athlete summary */}
           <div className="grid grid-cols-3 gap-2">
             <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-2.5 text-center">
@@ -716,6 +843,36 @@ export default function AthleteProfileModal({
             <p className="text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
               {feedback}
             </p>
+          )}
+
+          {savedLocalOnly && (
+            <div className="rounded-2xl bg-amber-50 border border-amber-300 p-3 space-y-2 text-[11px] text-amber-900">
+              <p className="font-semibold leading-snug">
+                Dados salvos neste aparelho! Para que outros atletas encontrem você na busca do Feed, entre com Google abaixo (ou conecte o Strava).
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={signingInGoogle}
+                  onClick={() => void handleConnectGoogleAndSync()}
+                  className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {signingInGoogle ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <LogIn className="w-3.5 h-3.5" />
+                  )}
+                  <span>Entrar com Google</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-3 py-2 rounded-xl border border-amber-300 bg-white hover:bg-amber-100/50 text-amber-900 font-bold text-xs cursor-pointer"
+                >
+                  Fechar assim
+                </button>
+              </div>
+            </div>
           )}
 
           {/* Save button */}

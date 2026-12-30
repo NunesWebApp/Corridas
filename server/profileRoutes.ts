@@ -48,6 +48,9 @@ export function registerProfileRoutes(app: Express) {
       const profile = await getUserProfileById(user.id);
       res.setHeader('Cache-Control', 'no-store');
       return res.json({
+        authenticated: true,
+        userId: user.id,
+        provider: user.authSource,
         profile: profile ?? {
           name: user.name ?? '',
           fullName: '',
@@ -98,8 +101,13 @@ export function registerProfileRoutes(app: Express) {
         return res.status(400).json({ error: 'E-mail inválido.' });
       }
 
+      const fallbackFromFullName = rawFullName
+        ? rawFullName.split(/\s+/).slice(0, 2).join(' ').slice(0, 40)
+        : null;
+      const effectiveDisplayName = rawName || user.name || fallbackFromFullName || null;
+
       const updated = await updateUserProfileById(user.id, {
-        name: rawName || user.name || null,
+        name: effectiveDisplayName,
         fullName: rawFullName || null,
         birthDate: rawBirthDate || null,
         cpf: cleanCpf,
@@ -107,7 +115,12 @@ export function registerProfileRoutes(app: Express) {
       });
 
       res.setHeader('Cache-Control', 'no-store');
-      return res.json({ profile: updated });
+      return res.json({
+        authenticated: true,
+        userId: user.id,
+        provider: user.authSource,
+        profile: updated,
+      });
     } catch (error) {
       if (error instanceof CpfConflictError) {
         return res.status(409).json({ error: error.message });

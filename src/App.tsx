@@ -1313,6 +1313,11 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!stravaAthlete) return;
+    void syncPendingAthleteProfile();
+  }, [stravaAthlete]);
+
   const handleSaveAthleteAvatar = async (nextUrl: string | null) => {
     if (nextUrl) {
       await saveProfileAvatar(nextUrl);
