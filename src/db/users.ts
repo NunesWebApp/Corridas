@@ -93,6 +93,78 @@ export async function getOrCreateFirebaseUser(
   }
 }
 
+export async function getUserProfileById(userId: string): Promise<UserProfileRecord | null> {
+  try {
+    const rows = await db
+      .select({
+        name: users.name,
+        fullName: users.fullName,
+        birthDate: users.birthDate,
+        cpf: users.cpf,
+        email: users.email,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      name: row.name ?? '',
+      fullName: row.fullName ?? '',
+      birthDate: row.birthDate ?? '',
+      cpf: row.cpf ?? '',
+      email: row.email ?? '',
+    };
+  } catch (error) {
+    console.error('Database profile fetch failed');
+    throw new Error('Falha ao carregar o perfil do atleta.', { cause: error });
+  }
+}
+
+export async function updateUserProfileById(
+  userId: string,
+  payload: UserProfileUpdate
+): Promise<UserProfileRecord | null> {
+  try {
+    const rows = await db
+      .update(users)
+      .set({
+        name: payload.name ?? null,
+        fullName: payload.fullName ?? null,
+        birthDate: payload.birthDate || null,
+        cpf: payload.cpf || null,
+        email: payload.email || null,
+      })
+      .where(eq(users.id, userId))
+      .returning({
+        name: users.name,
+        fullName: users.fullName,
+        birthDate: users.birthDate,
+        cpf: users.cpf,
+        email: users.email,
+      });
+
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      name: row.name ?? '',
+      fullName: row.fullName ?? '',
+      birthDate: row.birthDate ?? '',
+      cpf: row.cpf ?? '',
+      email: row.email ?? '',
+    };
+  } catch (error: any) {
+    const pgCode = error?.code ?? error?.cause?.code;
+    const constraint = String(error?.constraint ?? error?.cause?.constraint ?? '');
+    if (pgCode === '23505' && constraint.includes('cpf')) {
+      throw new CpfConflictError();
+    }
+    console.error('Database profile update failed');
+    throw new Error('Falha ao salvar o perfil do atleta.', { cause: error });
+  }
+}
+
 export async function getUserProfileByUid(uid: string): Promise<UserProfileRecord | null> {
   try {
     const rows = await db

@@ -6,7 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { useTranslation } from 'react-i18next';
-import { auth } from '../lib/firebase';
+import { auth, signInWithGoogle } from '../lib/firebase';
 import {
   Sparkles,
   Plus,
@@ -39,6 +39,7 @@ import {
   ArrowLeft,
   Users,
   Loader2,
+  LogIn,
 } from 'lucide-react';
 import type { Run, UserProfile } from '../App';
 import { compressImageToDataUrl, type RunPhoto } from '../utils/photoStore';
@@ -85,6 +86,7 @@ import {
   type RemoteAthleteFeed,
   type SocialNotificationRecord,
 } from '../utils/social';
+import { ProfileCompletionNotice } from './ProfileCompletionNotice';
 
 export interface FeedTabProps {
   runs: Run[];
@@ -92,6 +94,7 @@ export interface FeedTabProps {
   userProfile: UserProfile;
   athleteName: string;
   athleteAvatarUrl?: string | null;
+  isProfileComplete?: boolean;
   monthlyGoal: number;
   weeklyGoal: number;
   monthKm: number;
@@ -383,6 +386,7 @@ export default function FeedTab({
   userProfile,
   athleteName,
   athleteAvatarUrl,
+  isProfileComplete,
   monthlyGoal,
   weeklyGoal,
   monthKm,
@@ -424,7 +428,10 @@ export default function FeedTab({
     message: string;
     athleteId?: string;
     athleteName?: string;
+    requiresAuth?: boolean;
   } | null>(null);
+  const [signingInGoogle, setSigningInGoogle] = useState(false);
+  const [searchRefreshTick, setSearchRefreshTick] = useState(0);
   const [viewingAthleteFeed, setViewingAthleteFeed] = useState<RemoteAthleteFeed | null>(null);
   const [loadingRemoteFeed, setLoadingRemoteFeed] = useState(false);
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
@@ -432,12 +439,17 @@ export default function FeedTab({
   const toastTimerRef = useRef<number | null>(null);
 
   const showTimedAlert = useCallback(
-    (payload: { message: string; athleteId?: string; athleteName?: string }) => {
+    (payload: {
+      message: string;
+      athleteId?: string;
+      athleteName?: string;
+      requiresAuth?: boolean;
+    }) => {
       setAlertNotice(payload);
       if (alertTimerRef.current !== null) window.clearTimeout(alertTimerRef.current);
       alertTimerRef.current = window.setTimeout(() => {
         setAlertNotice(null);
-      }, 4500);
+      }, payload.requiresAuth ? 8000 : 4500);
     },
     []
   );
@@ -453,9 +465,7 @@ export default function FeedTab({
       fetchMyFeedViews(),
       fetchSocialNotifications(),
     ]);
-    if (friendsRes.currentUserId) {
-      setMyCloudUserId(friendsRes.currentUserId);
-    }
+    setMyCloudUserId(friendsRes.currentUserId ?? null);
     setFriendIds(friendsRes.friendIds);
     setViewsList(viewsRes);
     setNotifications(notifsRes.notifications);
@@ -474,7 +484,6 @@ export default function FeedTab({
         unsubSse();
         unsubSse = null;
       }
-      if (!auth.currentUser) return;
       unsubSse = subscribeSocialNotifications({
         onNotification: (notif) => {
           if (seenNotifIdsRef.current.has(notif.id)) return;
@@ -525,28 +534,21 @@ export default function FeedTab({
       });
     };
 
-    const unsubAuth = onAuthStateChanged(auth, (user) => {
+    // Start SSE stream immediately for Strava cookie or Firebase sessions
+    startRealtimeStream();
+
+    const unsubAuth = onAuthStateChanged(auth, () => {
       setCurrentActorId(getFeedActorIdSync());
       void syncRemoteInteractions();
-      if (user) {
-        void syncSocialState();
-        startRealtimeStream();
-      } else {
-        setMyCloudUserId(null);
-        setNotifications([]);
-        if (unsubSse) {
-          unsubSse();
-          unsubSse = null;
-        }
-      }
+      void syncSocialState();
+      startRealtimeStream();
+      setSearchRefreshTick((t) => t + 1);
     });
 
     const handleFocus = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         void syncRemoteInteractions();
-        if (auth.currentUser) {
-          void syncSocialState();
-        }
+        void syncSocialState();
       }
     };
     window.addEventListener('focus', handleFocus);
@@ -579,12 +581,30 @@ export default function FeedTab({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchQuery, isSearchOpen]);
+  }, [searchQuery, isSearchOpen, searchRefreshTick]);
 
   const unreadNotificationsCount = useMemo(
     () => notifications.filter((n) => !n.readAt).length,
     [notifications]
   );
+
+  const handleQuickGoogleSignIn = useCallback(async () => {
+    if (signingInGoogle) return;
+    setSigningInGoogle(true);
+    try {
+      await signInWithGoogle();
+      setAlertNotice(null);
+      await syncSocialState();
+      setSearchRefreshTick((t) => t + 1);
+    } catch {
+      showTimedAlert({
+        message: 'Não foi possível concluir o login com Google. Tente novamente.',
+        requiresAuth: true,
+      });
+    } finally {
+      setSigningInGoogle(false);
+    }
+  }, [signingInGoogle, syncSocialState, showTimedAlert]);
 
   const handleToggleFriend = useCallback(
     async (targetId: string, targetName?: string) => {
@@ -594,7 +614,10 @@ export default function FeedTab({
         const res = await toggleFriendRemote(targetId);
         if (!res.ok) {
           showTimedAlert({
-            message: res.error || 'Entre na sua conta para adicionar amigos.',
+            message:
+              res.error ||
+              'Entre com sua conta Google ou conecte o Strava para adicionar amigos.',
+            requiresAuth: res.requiresAuth,
           });
           return;
         }
@@ -1079,6 +1102,12 @@ export default function FeedTab({
 
   return (
     <div className="space-y-4 animate-in fade-in">
+      {/* Banner de Aviso de Perfil Incompleto (Online e Offline) */}
+      <ProfileCompletionNotice
+        isProfileComplete={isProfileComplete}
+        onOpenProfileModal={onOpenProfile}
+      />
+
       {/* Real-time social notification toast */}
       {liveToast && (
         <div className="bg-slate-900 text-white rounded-2xl p-3 shadow-lg border border-slate-700/80 flex items-center justify-between gap-3 animate-in fade-in">
@@ -1117,14 +1146,28 @@ export default function FeedTab({
         </div>
       )}
 
-      {/* Friendship required notice */}
+      {/* Friendship / Auth required notice */}
       {alertNotice && (
         <div className="bg-amber-50 border border-amber-200 text-amber-900 p-3 rounded-2xl text-xs flex items-center justify-between gap-2.5 animate-in fade-in">
           <div className="flex items-center gap-2 min-w-0">
             <ShieldAlert className="w-4 h-4 shrink-0 text-amber-600" />
             <span className="font-medium leading-snug">{alertNotice.message}</span>
           </div>
-          {alertNotice.athleteId && (
+          {alertNotice.requiresAuth ? (
+            <button
+              type="button"
+              disabled={signingInGoogle}
+              onClick={() => void handleQuickGoogleSignIn()}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold shrink-0 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+            >
+              {signingInGoogle ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <LogIn className="w-3 h-3" />
+              )}
+              <span>Entrar com Google</span>
+            </button>
+          ) : alertNotice.athleteId ? (
             <button
               type="button"
               disabled={togglingFriendId === alertNotice.athleteId}
@@ -1136,7 +1179,7 @@ export default function FeedTab({
               <UserPlus className="w-3 h-3" />
               <span>Adicionar</span>
             </button>
-          )}
+          ) : null}
         </div>
       )}
 
@@ -1229,8 +1272,10 @@ export default function FeedTab({
                 <span>Buscando atletas...</span>
               </div>
             ) : searchResults.length === 0 ? (
-              <p className="text-xs text-slate-400 text-center py-3">
-                Nenhum atleta encontrado com esse nome de exibição.
+              <p className="text-xs text-slate-500 text-center py-3 px-2 leading-relaxed">
+                {searchQuery.trim()
+                  ? 'Nenhum atleta encontrado com esse nome de exibição.'
+                  : 'Nenhum outro atleta cadastrado ainda. Outros corredores aparecem aqui assim que entrarem com Google ou Strava.'}
               </p>
             ) : (
               <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">

@@ -4,14 +4,13 @@
  */
 
 import type { Express, Response } from 'express';
-import { requireAuth, type AuthRequest } from '../src/middleware/auth.ts';
 import {
   CpfConflictError,
-  getOrCreateFirebaseUser,
-  getUserProfileByUid,
-  updateUserProfileByUid,
+  getUserProfileById,
+  updateUserProfileById,
 } from '../src/db/users.ts';
 import { isValidCPF, unformatCPF } from '../src/utils/cpf.ts';
+import { requireSessionUser, type SessionAuthRequest } from './sessionAuth.ts';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const DATE_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -39,29 +38,22 @@ function isValidBirthDate(value: string): boolean {
 }
 
 export function registerProfileRoutes(app: Express) {
-  app.get('/api/profile', requireAuth, async (req: AuthRequest, res: Response) => {
+  app.get('/api/profile', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
     try {
-      const uid = req.user?.uid;
-      if (!uid) {
+      const user = req.sessionUser;
+      if (!user) {
         return res.status(401).json({ error: 'Não autenticado.' });
       }
 
-      await getOrCreateFirebaseUser(
-        uid,
-        req.user?.email ?? null,
-        req.user?.name ?? null,
-        req.user?.picture ?? null
-      );
-
-      const profile = await getUserProfileByUid(uid);
+      const profile = await getUserProfileById(user.id);
       res.setHeader('Cache-Control', 'no-store');
       return res.json({
         profile: profile ?? {
-          name: '',
+          name: user.name ?? '',
           fullName: '',
           birthDate: '',
           cpf: '',
-          email: req.user?.email ?? '',
+          email: user.email ?? '',
         },
       });
     } catch {
@@ -69,10 +61,10 @@ export function registerProfileRoutes(app: Express) {
     }
   });
 
-  app.put('/api/profile', requireAuth, async (req: AuthRequest, res: Response) => {
+  app.put('/api/profile', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
     try {
-      const uid = req.user?.uid;
-      if (!uid) {
+      const user = req.sessionUser;
+      if (!user) {
         return res.status(401).json({ error: 'Não autenticado.' });
       }
 
@@ -106,15 +98,8 @@ export function registerProfileRoutes(app: Express) {
         return res.status(400).json({ error: 'E-mail inválido.' });
       }
 
-      await getOrCreateFirebaseUser(
-        uid,
-        req.user?.email ?? null,
-        req.user?.name ?? null,
-        req.user?.picture ?? null
-      );
-
-      const updated = await updateUserProfileByUid(uid, {
-        name: rawName || null,
+      const updated = await updateUserProfileById(user.id, {
+        name: rawName || user.name || null,
         fullName: rawFullName || null,
         birthDate: rawBirthDate || null,
         cpf: cleanCpf,

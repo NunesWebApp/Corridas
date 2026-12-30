@@ -6,9 +6,11 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import { dbQuery, isDbConfigured } from './db.ts';
-import { adminAuth } from '../src/lib/firebase-admin.ts';
-import { requireAuth, type AuthRequest } from '../src/middleware/auth.ts';
-import { getOrCreateFirebaseUser } from '../src/db/users.ts';
+import {
+  requireSessionUser,
+  resolveSessionUser,
+  type SessionAuthRequest,
+} from './sessionAuth.ts';
 
 const SAFE_USER_ID_RE = /^[a-zA-Z0-9_.:-]{2,128}$/;
 
@@ -43,45 +45,19 @@ function broadcastSocialNotification(
   }
 }
 
-async function resolveOptionalUser(req: Request) {
-  const authHeader = req.headers.authorization;
-  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
-    return null;
-  }
-  const token = authHeader.slice(7).trim();
-  if (!token) return null;
-  try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    if (!decoded?.uid) return null;
-    return await getOrCreateFirebaseUser(
-      decoded.uid,
-      decoded.email ?? null,
-      decoded.name ?? null,
-      decoded.picture ?? null
-    );
-  } catch {
-    return null;
-  }
-}
-
-async function resolveRequiredUser(req: AuthRequest) {
-  const uid = req.user?.uid;
-  if (!uid) return null;
-  return await getOrCreateFirebaseUser(
-    uid,
-    req.user?.email ?? null,
-    req.user?.name ?? null,
-    req.user?.picture ?? null
-  );
-}
-
 function getPublicDisplayName(name: string | null | undefined): string {
   const trimmed = (name || '').trim();
   return trimmed ? trimmed.slice(0, 40) : 'Atleta';
 }
 
-function escapeIlikePattern(raw: string): string {
-  return raw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+function normalizeSearchTerm(raw: string): string {
+  return raw
+    .trim()
+    .slice(0, 60)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
 async function recordViewAndNotify(params: {
@@ -93,14 +69,12 @@ async function recordViewAndNotify(params: {
   const { targetUserId, viewerUserId, viewerName, viewerAvatarUrl } = params;
   if (targetUserId === viewerUserId) return false;
 
-  // Verify target exists
   const targetExists = await dbQuery<{ id: string }>(
     'SELECT id FROM users WHERE id = $1 LIMIT 1',
     [targetUserId]
   );
   if (targetExists.rows.length === 0) return false;
 
-  // Deduplicate rapid repeated views within 10 minutes
   const recentView = await dbQuery<{ id: string }>(
     `SELECT id FROM feed_views
      WHERE target_user_id = $1
@@ -146,17 +120,17 @@ async function recordViewAndNotify(params: {
 }
 
 export function registerSocialRoutes(app: Express): void {
-  // GET /api/social/users?q=... - Search public athlete profiles by display name ONLY (zero PII)
+  // GET /api/social/users?q=... - Accent-insensitive search of public athlete profiles (display name ONLY, zero PII)
   app.get('/api/social/users', async (req: Request, res: Response) => {
     if (!isDbConfigured()) {
-      return res.json({ users: [], offline: true });
+      return res.json({ currentUserId: null, authenticated: false, users: [], offline: true });
     }
 
     try {
-      const caller = await resolveOptionalUser(req);
-      const rawQuery = typeof req.query['q'] === 'string' ? req.query['q'].trim().slice(0, 60) : '';
-      const escaped = escapeIlikePattern(rawQuery);
-      const pattern = `%${escaped}%`;
+      const caller = await resolveSessionUser(req);
+      const rawQuery = typeof req.query['q'] === 'string' ? req.query['q'].trim() : '';
+      const normalized = normalizeSearchTerm(rawQuery);
+      const pattern = `%${normalized}%`;
 
       const rows = await dbQuery<{
         id: string;
@@ -164,27 +138,41 @@ export function registerSocialRoutes(app: Express): void {
         profile_picture: string | null;
         runs_count: number;
       }>(
-        rawQuery
-          ? `SELECT u.id, u.name, u.profile_picture, COUNT(cr.id)::int AS runs_count
+        normalized
+          ? `SELECT
+               u.id,
+               u.name,
+               u.profile_picture,
+               (
+                 (SELECT COUNT(*) FROM cloud_runs cr WHERE cr.user_id = u.id) +
+                 (SELECT COUNT(*) FROM runs sr WHERE sr.user_id = u.id)
+               )::int AS runs_count
              FROM users u
-             LEFT JOIN cloud_runs cr ON cr.user_id = u.id
              WHERE u.name IS NOT NULL
                AND TRIM(u.name) <> ''
-               AND u.name ILIKE $1 ESCAPE '\\'
+               AND translate(
+                 lower(u.name),
+                 'áàãâäéèêëíìîïóòõôöúùûüçñ',
+                 'aaaaaeeeeiiiiooooouuuucn'
+               ) LIKE $1 ESCAPE '\\'
                AND ($2::text IS NULL OR u.id <> $2)
-             GROUP BY u.id, u.name, u.profile_picture
              ORDER BY runs_count DESC, u.name ASC
-             LIMIT 25`
-          : `SELECT u.id, u.name, u.profile_picture, COUNT(cr.id)::int AS runs_count
+             LIMIT 30`
+          : `SELECT
+               u.id,
+               u.name,
+               u.profile_picture,
+               (
+                 (SELECT COUNT(*) FROM cloud_runs cr WHERE cr.user_id = u.id) +
+                 (SELECT COUNT(*) FROM runs sr WHERE sr.user_id = u.id)
+               )::int AS runs_count
              FROM users u
-             LEFT JOIN cloud_runs cr ON cr.user_id = u.id
              WHERE u.name IS NOT NULL
                AND TRIM(u.name) <> ''
                AND ($1::text IS NULL OR u.id <> $1)
-             GROUP BY u.id, u.name, u.profile_picture
              ORDER BY runs_count DESC, u.created_at DESC
-             LIMIT 20`,
-        rawQuery ? [pattern, caller?.id ?? null] : [caller?.id ?? null]
+             LIMIT 25`,
+        normalized ? [pattern, caller?.id ?? null] : [caller?.id ?? null]
       );
 
       let friendSet = new Set<string>();
@@ -198,6 +186,7 @@ export function registerSocialRoutes(app: Express): void {
 
       return res.json({
         currentUserId: caller?.id ?? null,
+        authenticated: Boolean(caller),
         users: rows.rows.map((row) => ({
           id: row.id,
           name: getPublicDisplayName(row.name),
@@ -211,14 +200,14 @@ export function registerSocialRoutes(app: Express): void {
     }
   });
 
-  // GET /api/social/friends - List authenticated user's friends (public fields only)
-  app.get('/api/social/friends', requireAuth, async (req: AuthRequest, res: Response) => {
+  // GET /api/social/friends - List authenticated user's friends (Google or Strava session)
+  app.get('/api/social/friends', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
     if (!isDbConfigured()) {
       return res.json({ currentUserId: null, friendIds: [], friends: [] });
     }
 
     try {
-      const currentUser = await resolveRequiredUser(req);
+      const currentUser = req.sessionUser;
       if (!currentUser) {
         return res.status(401).json({ error: 'Não autenticado.' });
       }
@@ -230,12 +219,18 @@ export function registerSocialRoutes(app: Express): void {
         created_at: string;
         runs_count: number;
       }>(
-        `SELECT u.id, u.name, u.profile_picture, uf.created_at, COUNT(cr.id)::int AS runs_count
+        `SELECT
+           u.id,
+           u.name,
+           u.profile_picture,
+           uf.created_at,
+           (
+             (SELECT COUNT(*) FROM cloud_runs cr WHERE cr.user_id = u.id) +
+             (SELECT COUNT(*) FROM runs sr WHERE sr.user_id = u.id)
+           )::int AS runs_count
          FROM user_friendships uf
          INNER JOIN users u ON u.id = uf.friend_id
-         LEFT JOIN cloud_runs cr ON cr.user_id = u.id
          WHERE uf.user_id = $1
-         GROUP BY u.id, u.name, u.profile_picture, uf.created_at
          ORDER BY uf.created_at DESC`,
         [currentUser.id]
       );
@@ -257,14 +252,14 @@ export function registerSocialRoutes(app: Express): void {
     }
   });
 
-  // POST /api/social/friends/toggle - Add or remove a friend and send real-time notification on add
-  app.post('/api/social/friends/toggle', requireAuth, async (req: AuthRequest, res: Response) => {
+  // POST /api/social/friends/toggle - Add or remove a friend (Google or Strava session) + real-time notification
+  app.post('/api/social/friends/toggle', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
     if (!isDbConfigured()) {
       return res.status(503).json({ error: 'Banco de dados indisponível.' });
     }
 
     try {
-      const currentUser = await resolveRequiredUser(req);
+      const currentUser = req.sessionUser;
       if (!currentUser) {
         return res.status(401).json({ error: 'Não autenticado.' });
       }
@@ -304,7 +299,6 @@ export function registerSocialRoutes(app: Express): void {
         );
         isNowFriend = true;
 
-        // Create and push real-time notification to the added friend
         const actorName = getPublicDisplayName(currentUser.name);
         const actorAvatarUrl = currentUser.profilePicture ?? null;
         const notifId = crypto.randomUUID();
@@ -342,7 +336,7 @@ export function registerSocialRoutes(app: Express): void {
     }
   });
 
-  // GET /api/social/user/:userId/feed - View another athlete's public runs feed and record view
+  // GET /api/social/user/:userId/feed - View another athlete's public runs (both cloud_runs & Strava runs) + record view
   app.get('/api/social/user/:userId/feed', async (req: Request, res: Response) => {
     if (!isDbConfigured()) {
       return res.status(503).json({ error: 'Banco de dados indisponível.' });
@@ -368,7 +362,7 @@ export function registerSocialRoutes(app: Express): void {
         return res.status(404).json({ error: 'Atleta não encontrado.' });
       }
 
-      const caller = await resolveOptionalUser(req);
+      const caller = await resolveSessionUser(req);
       const isOwn = Boolean(caller && caller.id === target.id);
       let isFriend = false;
 
@@ -379,7 +373,6 @@ export function registerSocialRoutes(app: Express): void {
         );
         isFriend = friendCheck.rows.length > 0;
 
-        // Automatically record view & emit real-time notification
         await recordViewAndNotify({
           targetUserId: target.id,
           viewerUserId: caller.id,
@@ -388,36 +381,71 @@ export function registerSocialRoutes(app: Express): void {
         });
       }
 
-      const runsResult = await dbQuery<{
+      const [cloudRunsResult, stravaRunsResult] = await Promise.all([
+        dbQuery<{
+          id: string;
+          date: string;
+          start_time: string | null;
+          distance: number;
+          time_seconds: number;
+          pace_seconds: number;
+          type: string;
+          notes: string | null;
+          elevation_gain: number | null;
+          summary_polyline: string | null;
+          strava_activity_id: string | null;
+          source: string | null;
+        }>(
+          `SELECT id, date, start_time, distance, time_seconds, pace_seconds, type, notes, elevation_gain, summary_polyline, strava_activity_id, source
+           FROM cloud_runs
+           WHERE user_id = $1
+           ORDER BY date DESC, start_time DESC NULLS LAST
+           LIMIT 30`,
+          [target.id]
+        ),
+        dbQuery<{
+          id: string;
+          strava_activity_id: string;
+          date: string;
+          start_time: string | null;
+          distance_km: number;
+          time_seconds: number;
+          pace_seconds: number;
+          type: string;
+          notes: string | null;
+          elevation_gain: number | null;
+          summary_polyline: string | null;
+          source: string | null;
+        }>(
+          `SELECT id, strava_activity_id::text, date, start_time, distance_km, time_seconds, pace_seconds, type, notes, elevation_gain, summary_polyline, source
+           FROM runs
+           WHERE user_id = $1
+           ORDER BY date DESC, start_time DESC NULLS LAST
+           LIMIT 30`,
+          [target.id]
+        ),
+      ]);
+
+      const seenStravaIds = new Set<string>();
+      const seenRunIds = new Set<string>();
+      const combinedRuns: Array<{
         id: string;
         date: string;
-        start_time: string | null;
+        startTime?: string;
         distance: number;
-        time_seconds: number;
-        pace_seconds: number;
+        timeSeconds: number;
+        paceSeconds: number;
         type: string;
-        notes: string | null;
-        elevation_gain: number | null;
-        summary_polyline: string | null;
-        source: string | null;
-      }>(
-        `SELECT id, date, start_time, distance, time_seconds, pace_seconds, type, notes, elevation_gain, summary_polyline, source
-         FROM cloud_runs
-         WHERE user_id = $1
-         ORDER BY date DESC, start_time DESC NULLS LAST
-         LIMIT 30`,
-        [target.id]
-      );
+        notes?: string;
+        elevationGain?: number;
+        summaryPolyline?: string;
+        source?: string;
+      }> = [];
 
-      return res.json({
-        athlete: {
-          id: target.id,
-          name: getPublicDisplayName(target.name),
-          avatarUrl: target.profile_picture || undefined,
-        },
-        isOwn,
-        isFriend,
-        runs: runsResult.rows.map((r) => ({
+      for (const r of cloudRunsResult.rows) {
+        seenRunIds.add(r.id);
+        if (r.strava_activity_id) seenStravaIds.add(r.strava_activity_id);
+        combinedRuns.push({
           id: r.id,
           date: r.date,
           startTime: r.start_time || undefined,
@@ -429,7 +457,44 @@ export function registerSocialRoutes(app: Express): void {
           elevationGain: typeof r.elevation_gain === 'number' ? r.elevation_gain : undefined,
           summaryPolyline: r.summary_polyline || undefined,
           source: r.source || undefined,
-        })),
+        });
+      }
+
+      for (const r of stravaRunsResult.rows) {
+        if (seenRunIds.has(r.id) || (r.strava_activity_id && seenStravaIds.has(r.strava_activity_id))) {
+          continue;
+        }
+        seenRunIds.add(r.id);
+        combinedRuns.push({
+          id: r.id,
+          date: r.date,
+          startTime: r.start_time || undefined,
+          distance: Number(r.distance_km) || 0,
+          timeSeconds: Number(r.time_seconds) || 0,
+          paceSeconds: Number(r.pace_seconds) || 0,
+          type: r.type,
+          notes: r.notes || undefined,
+          elevationGain: typeof r.elevation_gain === 'number' ? r.elevation_gain : undefined,
+          summaryPolyline: r.summary_polyline || undefined,
+          source: r.source || 'strava_api',
+        });
+      }
+
+      combinedRuns.sort((a, b) => {
+        const d = b.date.localeCompare(a.date);
+        if (d !== 0) return d;
+        return (b.startTime || '').localeCompare(a.startTime || '');
+      });
+
+      return res.json({
+        athlete: {
+          id: target.id,
+          name: getPublicDisplayName(target.name),
+          avatarUrl: target.profile_picture || undefined,
+        },
+        isOwn,
+        isFriend,
+        runs: combinedRuns.slice(0, 30),
       });
     } catch {
       return res.status(500).json({ error: 'Não foi possível carregar o feed deste atleta.' });
@@ -437,13 +502,13 @@ export function registerSocialRoutes(app: Express): void {
   });
 
   // GET /api/social/views - List recent athletes who viewed current user's feed
-  app.get('/api/social/views', requireAuth, async (req: AuthRequest, res: Response) => {
+  app.get('/api/social/views', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
     if (!isDbConfigured()) {
       return res.json({ views: [] });
     }
 
     try {
-      const currentUser = await resolveRequiredUser(req);
+      const currentUser = req.sessionUser;
       if (!currentUser) {
         return res.status(401).json({ error: 'Não autenticado.' });
       }
@@ -477,13 +542,13 @@ export function registerSocialRoutes(app: Express): void {
   });
 
   // POST /api/social/views - Explicitly record a feed view + real-time notification
-  app.post('/api/social/views', requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post('/api/social/views', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
     if (!isDbConfigured()) {
       return res.status(503).json({ error: 'Banco de dados indisponível.' });
     }
 
     try {
-      const currentUser = await resolveRequiredUser(req);
+      const currentUser = req.sessionUser;
       if (!currentUser) {
         return res.status(401).json({ error: 'Não autenticado.' });
       }
@@ -508,13 +573,13 @@ export function registerSocialRoutes(app: Express): void {
   });
 
   // GET /api/social/notifications - List recent social notifications and unread count
-  app.get('/api/social/notifications', requireAuth, async (req: AuthRequest, res: Response) => {
+  app.get('/api/social/notifications', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
     if (!isDbConfigured()) {
       return res.json({ notifications: [], unreadCount: 0 });
     }
 
     try {
-      const currentUser = await resolveRequiredUser(req);
+      const currentUser = req.sessionUser;
       if (!currentUser) {
         return res.status(401).json({ error: 'Não autenticado.' });
       }
@@ -557,13 +622,13 @@ export function registerSocialRoutes(app: Express): void {
   });
 
   // POST /api/social/notifications/read - Mark one or all notifications as read
-  app.post('/api/social/notifications/read', requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post('/api/social/notifications/read', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
     if (!isDbConfigured()) {
       return res.json({ success: true });
     }
 
     try {
-      const currentUser = await resolveRequiredUser(req);
+      const currentUser = req.sessionUser;
       if (!currentUser) {
         return res.status(401).json({ error: 'Não autenticado.' });
       }
@@ -594,14 +659,14 @@ export function registerSocialRoutes(app: Express): void {
     }
   });
 
-  // GET /api/social/notifications/stream - Authenticated real-time SSE stream for social notifications
-  app.get('/api/social/notifications/stream', requireAuth, async (req: AuthRequest, res: Response) => {
+  // GET /api/social/notifications/stream - Authenticated real-time SSE stream (Google or Strava session)
+  app.get('/api/social/notifications/stream', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
     if (!isDbConfigured()) {
       return res.status(503).json({ error: 'Banco de dados indisponível.' });
     }
 
     try {
-      const currentUser = await resolveRequiredUser(req);
+      const currentUser = req.sessionUser;
       if (!currentUser) {
         return res.status(401).json({ error: 'Não autenticado.' });
       }

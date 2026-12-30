@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'node:http';
 import cookieParser from 'cookie-parser';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -1951,10 +1952,16 @@ ${historySummary}`;
     }
   });
 
+  const server = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR !== 'true',
+        ws: { server },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1981,7 +1988,7 @@ ${historySummary}`;
   }
 
   const PORT = Number(process.env.PORT || 3000);
-  const server = app.listen(PORT, '0.0.0.0', () => {
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on port ${PORT}`);
   });
   // Align timeouts above Render/Cloudflare proxy keep-alive (~65s) to prevent intermittent 502s

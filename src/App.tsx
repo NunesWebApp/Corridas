@@ -96,8 +96,10 @@ import { auth } from './lib/firebase';
 import {
   fetchRemoteAthleteProfile,
   getAthleteInitials,
+  isAthleteProfileComplete,
   loadAthleteMeta,
   saveAthleteMeta,
+  syncPendingAthleteProfile,
   type AthleteMeta,
 } from './utils/athleteProfile';
 import AthleteProfileModal from './components/AthleteProfileModal';
@@ -1272,27 +1274,42 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    const syncAndHydrate = async (firebaseEmail: string | null) => {
+      await syncPendingAthleteProfile();
+      const remote = await fetchRemoteAthleteProfile();
+      if (!active || !remote) return;
+      setAthleteMeta((prev) => {
+        const merged: AthleteMeta = {
+          ...prev,
+          name: remote.name || prev.name,
+          fullName: remote.fullName || prev.fullName || '',
+          birthDate: remote.birthDate || prev.birthDate || '',
+          cpf: remote.cpf || prev.cpf || '',
+          email: remote.email || prev.email || firebaseEmail || '',
+        };
+        saveAthleteMeta(merged);
+        return merged;
+      });
+    };
+
+    // Hydrate immediately for Strava session users too
+    void syncAndHydrate(null);
+
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       if (!firebaseUser || !active) return;
-      void fetchRemoteAthleteProfile().then((remote) => {
-        if (!active || !remote) return;
-        setAthleteMeta((prev) => {
-          const merged: AthleteMeta = {
-            ...prev,
-            name: remote.name || prev.name,
-            fullName: remote.fullName || prev.fullName || '',
-            birthDate: remote.birthDate || prev.birthDate || '',
-            cpf: remote.cpf || prev.cpf || '',
-            email: remote.email || prev.email || firebaseUser.email || '',
-          };
-          saveAthleteMeta(merged);
-          return merged;
-        });
-      });
+      void syncAndHydrate(firebaseUser.email);
     });
+
+    const handleOnline = () => {
+      if (!active) return;
+      void syncPendingAthleteProfile();
+    };
+    window.addEventListener('online', handleOnline);
+
     return () => {
       active = false;
       unsubscribe();
+      window.removeEventListener('online', handleOnline);
     };
   }, []);
 
@@ -4759,6 +4776,7 @@ export default function App() {
             userProfile={userProfile}
             athleteName={athleteMeta.name || stravaAthlete?.name || ''}
             athleteAvatarUrl={athleteAvatarUrl}
+            isProfileComplete={isAthleteProfileComplete(athleteMeta)}
             monthlyGoal={monthlyGoal}
             weeklyGoal={weeklyGoal}
             monthKm={stats.monthKm}

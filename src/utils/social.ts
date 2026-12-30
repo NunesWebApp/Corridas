@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { auth, authFetch } from '../lib/firebase';
+import { auth } from '../lib/firebase';
 import type { Run } from '../App';
 import { isSafeFeedImageUrl } from './feed';
 
@@ -126,45 +126,55 @@ export function getFeedViews(): FeedViewerRecord[] {
   }
 }
 
-// ---------- Cloud-Synced Social APIs ----------
+// ---------- Cloud-Synced Social APIs (Firebase Auth + Strava Session Cookie) ----------
 
-async function buildOptionalAuthHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {};
+async function buildSessionHeaders(extra?: HeadersInit): Promise<Headers> {
+  const headers = new Headers(extra);
   try {
     await auth.authStateReady();
     if (auth.currentUser) {
       const token = await auth.currentUser.getIdToken();
-      headers['Authorization'] = `Bearer ${token}`;
+      headers.set('Authorization', `Bearer ${token}`);
     }
   } catch {
-    // Browse publicly without token
+    // Fall back to Strava HTTP-only session cookie
   }
   return headers;
 }
 
+async function sessionSocialFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = await buildSessionHeaders(init.headers);
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return fetch(input, { ...init, headers, credentials: 'include' });
+}
+
 export async function searchPublicAthletes(query: string): Promise<{
   currentUserId: string | null;
+  authenticated: boolean;
   users: PublicAthleteSummary[];
 }> {
   try {
-    const headers = await buildOptionalAuthHeaders();
     const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
-    const res = await fetch(`/api/social/users${qs}`, {
-      headers,
-      credentials: 'include',
-    });
-    if (!res.ok) return { currentUserId: null, users: [] };
+    const res = await sessionSocialFetch(`/api/social/users${qs}`);
+    if (!res.ok) return { currentUserId: null, authenticated: false, users: [] };
     const data = (await res.json()) as {
       currentUserId?: string | null;
+      authenticated?: boolean;
       users?: PublicAthleteSummary[];
     };
     const safeUsers = (data.users || []).map((u) => ({
       ...u,
       avatarUrl: u.avatarUrl && isSafeFeedImageUrl(u.avatarUrl) ? u.avatarUrl : undefined,
     }));
-    return { currentUserId: data.currentUserId ?? null, users: safeUsers };
+    return {
+      currentUserId: data.currentUserId ?? null,
+      authenticated: Boolean(data.authenticated),
+      users: safeUsers,
+    };
   } catch {
-    return { currentUserId: null, users: [] };
+    return { currentUserId: null, authenticated: false, users: [] };
   }
 }
 
@@ -173,12 +183,8 @@ export async function fetchMyFriends(): Promise<{
   friendIds: string[];
   friends: PublicAthleteSummary[];
 }> {
-  await auth.authStateReady();
-  if (!auth.currentUser) {
-    return { currentUserId: null, friendIds: getStoredFriends(), friends: [] };
-  }
   try {
-    const res = await authFetch('/api/social/friends');
+    const res = await sessionSocialFetch('/api/social/friends');
     if (!res.ok) {
       return { currentUserId: null, friendIds: getStoredFriends(), friends: [] };
     }
@@ -210,22 +216,23 @@ export async function toggleFriendRemote(friendId: string): Promise<{
   friendIds: string[];
   error?: string;
 }> {
-  await auth.authStateReady();
-  if (!auth.currentUser) {
-    return {
-      ok: false,
-      requiresAuth: true,
-      isFriend: isFriend(friendId),
-      friendIds: getStoredFriends(),
-      error: 'Entre na sua conta para adicionar amigos e liberar curtidas.',
-    };
-  }
-
   try {
-    const res = await authFetch('/api/social/friends/toggle', {
+    const res = await sessionSocialFetch('/api/social/friends/toggle', {
       method: 'POST',
       body: JSON.stringify({ friendId }),
     });
+    if (res.status === 401) {
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+      return {
+        ok: false,
+        requiresAuth: true,
+        isFriend: isFriend(friendId),
+        friendIds: getStoredFriends(),
+        error:
+          errBody.error ||
+          'Entre com sua conta Google ou conecte o Strava para adicionar amigos e liberar curtidas.',
+      };
+    }
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { error?: string };
       return {
@@ -251,11 +258,7 @@ export async function toggleFriendRemote(friendId: string): Promise<{
 
 export async function fetchUserPublicFeed(userId: string): Promise<RemoteAthleteFeed | null> {
   try {
-    const headers = await buildOptionalAuthHeaders();
-    const res = await fetch(`/api/social/user/${encodeURIComponent(userId)}/feed`, {
-      headers,
-      credentials: 'include',
-    });
+    const res = await sessionSocialFetch(`/api/social/user/${encodeURIComponent(userId)}/feed`);
     if (!res.ok) return null;
     const data = (await res.json()) as RemoteAthleteFeed;
     if (!data?.athlete?.id) return null;
@@ -278,10 +281,8 @@ export async function fetchUserPublicFeed(userId: string): Promise<RemoteAthlete
 }
 
 export async function fetchMyFeedViews(): Promise<FeedViewerRecord[]> {
-  await auth.authStateReady();
-  if (!auth.currentUser) return getFeedViews();
   try {
-    const res = await authFetch('/api/social/views');
+    const res = await sessionSocialFetch('/api/social/views');
     if (!res.ok) return getFeedViews();
     const data = (await res.json()) as { views?: FeedViewerRecord[] };
     const safeViews = (data.views || []).map((v) => ({
@@ -297,10 +298,8 @@ export async function fetchMyFeedViews(): Promise<FeedViewerRecord[]> {
 }
 
 export async function recordFeedViewRemote(targetUserId: string): Promise<void> {
-  await auth.authStateReady();
-  if (!auth.currentUser) return;
   try {
-    await authFetch('/api/social/views', {
+    await sessionSocialFetch('/api/social/views', {
       method: 'POST',
       body: JSON.stringify({ targetUserId }),
     });
@@ -313,12 +312,8 @@ export async function fetchSocialNotifications(): Promise<{
   notifications: SocialNotificationRecord[];
   unreadCount: number;
 }> {
-  await auth.authStateReady();
-  if (!auth.currentUser) {
-    return { notifications: [], unreadCount: 0 };
-  }
   try {
-    const res = await authFetch('/api/social/notifications');
+    const res = await sessionSocialFetch('/api/social/notifications');
     if (!res.ok) return { notifications: [], unreadCount: 0 };
     const data = (await res.json()) as {
       notifications?: SocialNotificationRecord[];
@@ -342,10 +337,8 @@ export async function fetchSocialNotifications(): Promise<{
 }
 
 export async function markSocialNotificationsRead(notificationId?: string): Promise<void> {
-  await auth.authStateReady();
-  if (!auth.currentUser) return;
   try {
-    await authFetch('/api/social/notifications/read', {
+    await sessionSocialFetch('/api/social/notifications/read', {
       method: 'POST',
       body: JSON.stringify(notificationId ? { notificationId } : {}),
     });
@@ -356,9 +349,8 @@ export async function markSocialNotificationsRead(notificationId?: string): Prom
 
 /**
  * Opens an authenticated Server-Sent Events (SSE) stream using streaming fetch
- * (so the Firebase ID token stays in the Authorization header, never in URLs).
- * Automatically reconnects with exponential backoff and triggers `onReconnect`
- * to resync any missed notifications after a disconnect.
+ * (supports both Firebase Bearer token and Strava HTTP-only session cookie).
+ * Stops cleanly on HTTP 401 and auto-reconnects on transient network drops.
  */
 export function subscribeSocialNotifications(handlers: {
   onNotification: (notification: SocialNotificationRecord) => void;
@@ -382,24 +374,21 @@ export function subscribeSocialNotifications(handlers: {
   const connect = async () => {
     if (stopped) return;
     try {
-      await auth.authStateReady();
-      const user = auth.currentUser;
-      if (!user || stopped) return;
-
-      const token = await user.getIdToken();
+      const headers = await buildSessionHeaders({ Accept: 'text/event-stream' });
       if (stopped) return;
 
       controller = new AbortController();
       const res = await fetch('/api/social/notifications/stream', {
         method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'text/event-stream',
-        },
+        headers,
         credentials: 'include',
         signal: controller.signal,
       });
 
+      if (res.status === 401) {
+        // Not signed in via Google or Strava; stop silently until auth changes
+        return;
+      }
       if (!res.ok || !res.body) {
         scheduleReconnect();
         return;

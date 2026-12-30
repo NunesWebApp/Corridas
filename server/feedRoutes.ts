@@ -6,6 +6,7 @@
 import type { Express, Request, Response } from 'express';
 import { dbQuery, isDbConfigured } from './db.ts';
 import { adminAuth } from '../src/lib/firebase-admin.ts';
+import { resolveSessionUser } from './sessionAuth.ts';
 
 const ALLOWED_REACTIONS = new Set(['fire', 'lightning', 'muscle', 'run']);
 const SAFE_ID_RE = /^[a-zA-Z0-9_.:-]{1,200}$/;
@@ -48,6 +49,11 @@ async function resolveActorId(req: Request, fallbackClientId?: unknown): Promise
         return null;
       }
     }
+  }
+
+  const sessionUser = await resolveSessionUser(req);
+  if (sessionUser?.id) {
+    return sessionUser.uid ? `fb:${sessionUser.uid}` : `usr:${sessionUser.id}`;
   }
 
   if (typeof fallbackClientId === 'string') {
@@ -173,28 +179,17 @@ export function registerFeedRoutes(app: Express): void {
         if (!ownerUserId) {
           return res.status(400).json({ error: 'Publicação inválida.' });
         }
-        if (!actorId.startsWith('fb:')) {
+        const sessionUser = await resolveSessionUser(req);
+        if (!sessionUser) {
           return res.status(403).json({
-            error: 'Entre na sua conta e adicione este atleta como amigo para curtir as publicações.',
+            error: 'Entre na sua conta Google ou conecte o Strava e adicione este atleta como amigo para curtir.',
             code: 'FRIENDSHIP_REQUIRED',
           });
         }
-        const firebaseUid = actorId.slice(3);
-        const callerRow = await dbQuery<{ id: string }>(
-          'SELECT id FROM users WHERE uid = $1 LIMIT 1',
-          [firebaseUid]
-        );
-        const callerUserId = callerRow.rows[0]?.id;
-        if (!callerUserId) {
-          return res.status(403).json({
-            error: 'Adicione este atleta como amigo para curtir as publicações!',
-            code: 'FRIENDSHIP_REQUIRED',
-          });
-        }
-        if (callerUserId !== ownerUserId) {
+        if (sessionUser.id !== ownerUserId) {
           const friendship = await dbQuery<{ friend_id: string }>(
             'SELECT friend_id FROM user_friendships WHERE user_id = $1 AND friend_id = $2 LIMIT 1',
-            [callerUserId, ownerUserId]
+            [sessionUser.id, ownerUserId]
           );
           if (friendship.rows.length === 0) {
             return res.status(403).json({

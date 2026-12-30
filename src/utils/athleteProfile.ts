@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { auth, authFetch } from '../lib/firebase';
+import { auth } from '../lib/firebase';
 import { unformatCPF } from './cpf';
 
 export const ATHLETE_META_STORAGE_KEY = 'corridas_de_rua_athlete_meta_v1';
@@ -73,11 +73,27 @@ export function getAthleteInitials(name?: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
-export async function fetchRemoteAthleteProfile(): Promise<Partial<AthleteMeta> | null> {
-  await auth.authStateReady();
-  if (!auth.currentUser) return null;
+async function sessionProfileFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
   try {
-    const res = await authFetch('/api/profile', { method: 'GET' });
+    await auth.authStateReady();
+    if (auth.currentUser) {
+      const token = await auth.currentUser.getIdToken();
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+  } catch {
+    // Fall back to Strava session cookie if Firebase Auth is not active
+  }
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return fetch(input, { ...init, headers, credentials: 'include' });
+}
+
+export async function fetchRemoteAthleteProfile(): Promise<Partial<AthleteMeta> | null> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+  try {
+    const res = await sessionProfileFetch('/api/profile', { method: 'GET' });
     if (!res.ok) return null;
     const data = (await res.json()) as { profile?: Partial<AthleteMeta> };
     if (!data?.profile) return null;
@@ -98,17 +114,50 @@ export async function fetchRemoteAthleteProfile(): Promise<Partial<AthleteMeta> 
   }
 }
 
+export const ATHLETE_META_PENDING_SYNC_KEY = 'corridas_de_rua_athlete_meta_pending_sync_v1';
+
+export function isAthleteProfileComplete(meta: AthleteMeta): boolean {
+  return Boolean(
+    meta.fullName?.trim() &&
+      meta.cpf?.trim() &&
+      meta.birthDate?.trim() &&
+      meta.email?.trim()
+  );
+}
+
+function setPendingAthleteProfileSync(pending: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (pending) {
+      window.localStorage.setItem(ATHLETE_META_PENDING_SYNC_KEY, '1');
+    } else {
+      window.localStorage.removeItem(ATHLETE_META_PENDING_SYNC_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function hasPendingAthleteProfileSync(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(ATHLETE_META_PENDING_SYNC_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export type SaveRemoteProfileResult =
   | { ok: true; synced: boolean }
   | { ok: false; status: number; error: string };
 
 export async function saveRemoteAthleteProfile(meta: AthleteMeta): Promise<SaveRemoteProfileResult> {
-  await auth.authStateReady();
-  if (!auth.currentUser) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    setPendingAthleteProfileSync(true);
     return { ok: true, synced: false };
   }
   try {
-    const res = await authFetch('/api/profile', {
+    const res = await sessionProfileFetch('/api/profile', {
       method: 'PUT',
       body: JSON.stringify({
         name: meta.name.trim().slice(0, 40),
@@ -118,6 +167,11 @@ export async function saveRemoteAthleteProfile(meta: AthleteMeta): Promise<SaveR
         email: (meta.email || '').trim().toLowerCase().slice(0, 160),
       }),
     });
+    if (res.status === 401) {
+      // User is neither signed into Google nor connected to Strava yet; keep local save and sync once signed in
+      setPendingAthleteProfileSync(true);
+      return { ok: true, synced: false };
+    }
     if (!res.ok) {
       let message = 'Não foi possível salvar os dados na sua conta.';
       try {
@@ -128,9 +182,19 @@ export async function saveRemoteAthleteProfile(meta: AthleteMeta): Promise<SaveR
       }
       return { ok: false, status: res.status, error: message };
     }
+    setPendingAthleteProfileSync(false);
     return { ok: true, synced: true };
   } catch {
-    // Allow local save even if offline; cloud will sync next time
+    // Allow local save even if offline; cloud will sync automatically when back online
+    setPendingAthleteProfileSync(true);
     return { ok: true, synced: false };
   }
+}
+
+export async function syncPendingAthleteProfile(): Promise<boolean> {
+  if (!hasPendingAthleteProfileSync()) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const localMeta = loadAthleteMeta();
+  const result = await saveRemoteAthleteProfile(localMeta);
+  return result.ok && result.synced;
 }
