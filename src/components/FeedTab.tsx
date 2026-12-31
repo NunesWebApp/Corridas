@@ -40,6 +40,7 @@ import {
   Users,
   Loader2,
   LogIn,
+  RefreshCw,
 } from 'lucide-react';
 import type { Run, UserProfile } from '../App';
 import { compressImageToDataUrl, type RunPhoto } from '../utils/photoStore';
@@ -86,7 +87,6 @@ import {
   type RemoteAthleteFeed,
   type SocialNotificationRecord,
 } from '../utils/social';
-import { ProfileCompletionNotice } from './ProfileCompletionNotice';
 
 export interface FeedTabProps {
   runs: Run[];
@@ -414,6 +414,7 @@ export default function FeedTab({
   // Social: search, friends, feed views, remote athlete feed & real-time notifications
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [directoryAthletes, setDirectoryAthletes] = useState<PublicAthleteSummary[]>([]);
   const [searchResults, setSearchResults] = useState<PublicAthleteSummary[]>([]);
   const [searchingAthletes, setSearchingAthletes] = useState(false);
   const [myCloudUserId, setMyCloudUserId] = useState<string | null>(null);
@@ -566,24 +567,82 @@ export default function FeedTab({
     };
   }, [syncRemoteInteractions, syncSocialState]);
 
-  // Debounced public athlete search
+  const normalizeLocalSearch = useCallback(
+    (value: string) =>
+      value
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, ''),
+    []
+  );
+
+  const directoryAthletesRef = useRef<PublicAthleteSummary[]>([]);
+
+  // Preload all registered athletes on mount and whenever auth/profile/refresh changes
+  useEffect(() => {
+    let cancelled = false;
+    void searchPublicAthletes('', { includeSelf: true }).then((res) => {
+      if (cancelled || !res.ok) return;
+      if (res.currentUserId) setMyCloudUserId(res.currentUserId);
+      // Show other athletes first so friends/discovery appear at the top, followed by self
+      const ordered = [...res.users].sort((a, b) => Number(Boolean(a.isSelf)) - Number(Boolean(b.isSelf)));
+      directoryAthletesRef.current = ordered;
+      setDirectoryAthletes(ordered);
+      if (!searchQuery.trim()) {
+        setSearchResults(ordered);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [searchRefreshTick, athleteName]);
+
+  // Debounced live athlete search (instant local match + authoritative server query)
   useEffect(() => {
     if (!isSearchOpen && !searchQuery.trim()) return;
     let cancelled = false;
+    const trimmed = searchQuery.trim();
+    const cachedList = directoryAthletesRef.current;
+
+    // Provide instant accent-insensitive token filtering from preloaded directory while server responds
+    if (cachedList.length > 0) {
+      if (!trimmed) {
+        setSearchResults(cachedList);
+      } else {
+        const tokens = normalizeLocalSearch(trimmed).split(/\s+/).filter(Boolean);
+        setSearchResults(
+          cachedList.filter((u) => {
+            const normName = normalizeLocalSearch(u.name);
+            return tokens.every((tok) => normName.includes(tok));
+          })
+        );
+      }
+    }
+
     setSearchingAthletes(true);
     const timer = window.setTimeout(() => {
-      void searchPublicAthletes(searchQuery).then((res) => {
+      void searchPublicAthletes(trimmed, { includeSelf: true }).then((res) => {
         if (cancelled) return;
         if (res.currentUserId) setMyCloudUserId(res.currentUserId);
-        setSearchResults(res.users);
+        if (res.ok) {
+          const ordered = [...res.users].sort(
+            (a, b) => Number(Boolean(a.isSelf)) - Number(Boolean(b.isSelf))
+          );
+          setSearchResults(ordered);
+          if (!trimmed) {
+            directoryAthletesRef.current = ordered;
+            setDirectoryAthletes(ordered);
+          }
+        }
         setSearchingAthletes(false);
       });
-    }, 220);
+    }, trimmed ? 180 : 0);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchQuery, isSearchOpen, searchRefreshTick, athleteName]);
+  }, [searchQuery, isSearchOpen, searchRefreshTick, athleteName, normalizeLocalSearch]);
 
   const unreadNotificationsCount = useMemo(
     () => notifications.filter((n) => !n.readAt).length,
@@ -1104,15 +1163,6 @@ export default function FeedTab({
 
   return (
     <div className="space-y-4 animate-in fade-in">
-      {/* Banner de Aviso de Perfil Incompleto ou Não Sincronizado na Nuvem */}
-      <ProfileCompletionNotice
-        isProfileComplete={isProfileComplete}
-        isCloudAuthenticated={Boolean(myCloudUserId)}
-        cloudAuthChecked={cloudAuthChecked}
-        onQuickGoogleSignIn={handleQuickGoogleSignIn}
-        onOpenProfileModal={onOpenProfile}
-      />
-
       {/* Real-time social notification toast */}
       {liveToast && (
         <div className="bg-slate-900 text-white rounded-2xl p-3 shadow-lg border border-slate-700/80 flex items-center justify-between gap-3 animate-in fade-in">
@@ -1222,6 +1272,24 @@ export default function FeedTab({
           <button
             type="button"
             onClick={() => {
+              setIsSearchOpen((prev) => !prev);
+              setSearchRefreshTick((t) => t + 1);
+            }}
+            className={`flex items-center gap-1.5 px-3 py-2.5 border rounded-2xl text-xs font-bold shrink-0 cursor-pointer transition-colors ${
+              isSearchOpen
+                ? 'bg-blue-50 border-blue-200 text-blue-700'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+            title="Listar atletas cadastrados"
+            aria-label="Listar atletas cadastrados"
+          >
+            <Users className="w-4 h-4 text-blue-600" />
+            <span className="tabular-nums">{directoryAthletes.length}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setShowViewsModal(true);
               void fetchMyFeedViews().then(setViewsList);
             }}
@@ -1259,19 +1327,32 @@ export default function FeedTab({
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 inline-flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-blue-600" />
                 <span>
-                  {searchQuery.trim() ? 'Atletas encontrados' : 'Descobrir atletas'}
+                  {searchQuery.trim()
+                    ? `Atletas encontrados (${searchResults.length})`
+                    : `Atletas cadastrados (${searchResults.length})`}
                 </span>
               </span>
-              <button
-                type="button"
-                onClick={() => setIsSearchOpen(false)}
-                className="text-[11px] font-bold text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                Fechar
-              </button>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setSearchRefreshTick((t) => t + 1)}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 hover:text-blue-700 cursor-pointer"
+                  title="Atualizar lista de atletas"
+                >
+                  <RefreshCw className={`w-3 h-3 ${searchingAthletes ? 'animate-spin' : ''}`} />
+                  <span>Atualizar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsSearchOpen(false)}
+                  className="text-[11px] font-bold text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  Fechar
+                </button>
+              </div>
             </div>
 
-            {searchingAthletes ? (
+            {searchingAthletes && searchResults.length === 0 ? (
               <div className="py-4 flex items-center justify-center gap-2 text-xs text-slate-400">
                 <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
                 <span>Buscando atletas...</span>
@@ -1280,7 +1361,7 @@ export default function FeedTab({
               <p className="text-xs text-slate-500 text-center py-3 px-2 leading-relaxed">
                 {searchQuery.trim()
                   ? 'Nenhum atleta encontrado com esse nome de exibição. Para aparecer na busca, o atleta precisa estar conectado com Google ou Strava.'
-                  : 'Nenhum outro atleta cadastrado ainda. Outros corredores aparecem aqui assim que entrarem com Google ou Strava.'}
+                  : 'Nenhum atleta cadastrado ainda. Os corredores aparecem aqui assim que entrarem com Google ou Strava.'}
               </p>
             ) : (
               <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">

@@ -31,6 +31,7 @@ export const users = pgTable(
     stravaAthleteId: bigint('strava_athlete_id', { mode: 'number' }).unique(),
     name: text('name'), // Nome de exibição público para o Feed
     profilePicture: text('profile_picture'),
+    passwordHash: text('password_hash'), // Hash scrypt para cadastro direto no app (nunca exposto)
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [uniqueIndex('users_cpf_unique').on(table.cpf)]

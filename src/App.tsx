@@ -92,8 +92,9 @@ import {
   isSafeAvatarUrl,
 } from './utils/photoStore';
 import { onAuthStateChanged } from 'firebase/auth';
-import { auth } from './lib/firebase';
+import { auth, hasFirebasePasswordProvider } from './lib/firebase';
 import {
+  checkRemoteProfileSession,
   fetchRemoteAthleteProfile,
   getAthleteInitials,
   isAthleteProfileComplete,
@@ -103,6 +104,7 @@ import {
   type AthleteMeta,
 } from './utils/athleteProfile';
 import AthleteProfileModal from './components/AthleteProfileModal';
+import ProfileCompletionNotice from './components/ProfileCompletionNotice';
 import GoalCelebration, { CelebrationPayload } from './components/GoalCelebration';
 import SocialShareModal from './components/SocialShareModal';
 import RacePredictorModal from './components/RacePredictorModal';
@@ -1267,17 +1269,30 @@ export default function App() {
     };
   }, []);
 
+  const [isCloudSessionActive, setIsCloudSessionActive] = useState(false);
+  const [cloudSessionChecked, setCloudSessionChecked] = useState(false);
+
   const handleSaveAthleteMeta = (next: AthleteMeta) => {
     setAthleteMeta(next);
     saveAthleteMeta(next);
+    void checkRemoteProfileSession().then((status) => {
+      setIsCloudSessionActive(status.authenticated);
+      setCloudSessionChecked(true);
+    });
   };
 
   useEffect(() => {
     let active = true;
     const syncAndHydrate = async (firebaseEmail: string | null) => {
       await syncPendingAthleteProfile();
-      const remote = await fetchRemoteAthleteProfile();
-      if (!active || !remote) return;
+      const [sessionStatus, remote] = await Promise.all([
+        checkRemoteProfileSession(),
+        fetchRemoteAthleteProfile(),
+      ]);
+      if (!active) return;
+      setIsCloudSessionActive(sessionStatus.authenticated);
+      setCloudSessionChecked(true);
+      if (!remote) return;
       setAthleteMeta((prev) => {
         const merged: AthleteMeta = {
           ...prev,
@@ -1286,6 +1301,8 @@ export default function App() {
           birthDate: remote.birthDate || prev.birthDate || '',
           cpf: remote.cpf || prev.cpf || '',
           email: remote.email || prev.email || firebaseEmail || '',
+          hasPassword: Boolean(prev.hasPassword || remote.hasPassword || hasFirebasePasswordProvider()),
+          authMethod: remote.authMethod || prev.authMethod,
         };
         saveAthleteMeta(merged);
         return merged;
@@ -1296,8 +1313,8 @@ export default function App() {
     void syncAndHydrate(null);
 
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      if (!firebaseUser || !active) return;
-      void syncAndHydrate(firebaseUser.email);
+      if (!active) return;
+      void syncAndHydrate(firebaseUser?.email ?? null);
     });
 
     const handleOnline = () => {
@@ -1315,6 +1332,8 @@ export default function App() {
 
   useEffect(() => {
     if (!stravaAthlete) return;
+    setIsCloudSessionActive(true);
+    setCloudSessionChecked(true);
     void syncPendingAthleteProfile();
   }, [stravaAthlete]);
 
@@ -3664,6 +3683,14 @@ export default function App() {
       </div>
 
       <main className="max-w-md mx-auto px-4 pt-3.5 space-y-5">
+        {/* Top-of-app mandatory profile completion notice */}
+        <ProfileCompletionNotice
+          isProfileComplete={isAthleteProfileComplete(athleteMeta)}
+          isCloudAuthenticated={isCloudSessionActive}
+          cloudAuthChecked={cloudSessionChecked}
+          onOpenProfileModal={() => setIsProfileModalOpen(true)}
+        />
+
         {/* Non-intrusive rotating sponsor banner (skipped on Feed where sponsors appear natively) + primary horizontal action (Diário only) */}
         {activeTab !== 'feed' && (
           <div className="space-y-3">

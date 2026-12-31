@@ -64,23 +64,75 @@ export async function getOrCreateFirebaseUser(
   uid: string,
   email: string | null,
   name?: string | null,
-  profilePicture?: string | null
+  profilePicture?: string | null,
+  options?: { emailVerified?: boolean; stravaSessionUserId?: string | null }
 ) {
   try {
+    // 1. Check if Firebase UID already exists
+    const existingByUid = await db
+      .select()
+      .from(users)
+      .where(eq(users.uid, uid))
+      .limit(1);
+
+    if (existingByUid[0]) {
+      const updated = await db
+        .update(users)
+        .set({
+          email: sql`COALESCE(NULLIF(${users.email}, ''), ${email ?? null})`,
+          name: sql`COALESCE(NULLIF(${users.name}, ''), ${name ?? null})`,
+          ...(profilePicture ? { profilePicture } : {}),
+        })
+        .where(eq(users.id, existingByUid[0].id))
+        .returning();
+      return updated[0] ?? existingByUid[0];
+    }
+
+    // 2. If user holds an active Strava session cookie whose row has no Firebase UID yet, link it cleanly
+    if (options?.stravaSessionUserId) {
+      const linked = await db
+        .update(users)
+        .set({
+          uid,
+          email: sql`COALESCE(NULLIF(${users.email}, ''), ${email ?? null})`,
+          name: sql`COALESCE(NULLIF(${users.name}, ''), ${name ?? null})`,
+          ...(profilePicture ? { profilePicture: sql`COALESCE(NULLIF(${users.profilePicture}, ''), ${profilePicture})` } : {}),
+        })
+        .where(and(eq(users.id, options.stravaSessionUserId), sql`${users.uid} IS NULL`))
+        .returning();
+      if (linked[0]) return linked[0];
+    }
+
+    // 3. If Firebase email is verified, link to an existing Strava-only row with the same email (uid IS NULL)
+    const normalizedEmail = email?.trim().toLowerCase() || null;
+    if (options?.emailVerified && normalizedEmail) {
+      const linkedByEmail = await db
+        .update(users)
+        .set({
+          uid,
+          name: sql`COALESCE(NULLIF(${users.name}, ''), ${name ?? null})`,
+          ...(profilePicture ? { profilePicture: sql`COALESCE(NULLIF(${users.profilePicture}, ''), ${profilePicture})` } : {}),
+        })
+        .where(and(sql`LOWER(${users.email}) = ${normalizedEmail}`, sql`${users.uid} IS NULL`))
+        .returning();
+      if (linkedByEmail[0]) return linkedByEmail[0];
+    }
+
+    // 4. Otherwise create new Firebase user row
     const newId = crypto.randomUUID();
     const result = await db
       .insert(users)
       .values({
         id: newId,
         uid,
-        email: email ?? null,
+        email: normalizedEmail,
         name: name ?? null,
         profilePicture: profilePicture ?? null,
       })
       .onConflictDoUpdate({
         target: users.uid,
         set: {
-          email: sql`COALESCE(NULLIF(${users.email}, ''), ${email ?? null})`,
+          email: sql`COALESCE(NULLIF(${users.email}, ''), ${normalizedEmail})`,
           name: sql`COALESCE(NULLIF(${users.name}, ''), ${name ?? null})`,
           ...(profilePicture ? { profilePicture } : {}),
         },

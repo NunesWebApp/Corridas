@@ -120,58 +120,87 @@ async function recordViewAndNotify(params: {
 }
 
 export function registerSocialRoutes(app: Express): void {
-  // GET /api/social/users?q=... - Accent-insensitive search of public athlete profiles (display name ONLY, zero PII)
+  // GET /api/social/users?q=... - Accent-insensitive tokenized search & full directory of registered athletes (public display name ONLY, zero PII)
   app.get('/api/social/users', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     if (!isDbConfigured()) {
-      return res.json({ currentUserId: null, authenticated: false, users: [], offline: true });
+      return res.json({
+        currentUserId: null,
+        authenticated: false,
+        totalCount: 0,
+        users: [],
+        offline: true,
+      });
     }
 
     try {
       const caller = await resolveSessionUser(req);
       const rawQuery = typeof req.query['q'] === 'string' ? req.query['q'].trim() : '';
-      const normalized = normalizeSearchTerm(rawQuery);
-      const pattern = `%${normalized}%`;
+      const includeSelfOnEmpty = req.query['includeSelf'] === '1';
+      const tokens = rawQuery
+        .split(/\s+/)
+        .map((t) => normalizeSearchTerm(t))
+        .filter(Boolean)
+        .slice(0, 5);
+
+      const publicNameExpr = `COALESCE(
+        NULLIF(TRIM(u.name), ''),
+        NULLIF(
+          TRIM(
+            split_part(TRIM(COALESCE(u.full_name, '')), ' ', 1) ||
+            CASE
+              WHEN split_part(TRIM(COALESCE(u.full_name, '')), ' ', 2) <> ''
+              THEN ' ' || split_part(TRIM(COALESCE(u.full_name, '')), ' ', 2)
+              ELSE ''
+            END
+          ),
+          ''
+        )
+      )`;
+
+      const normalizedNameExpr = `translate(
+        lower(${publicNameExpr}),
+        'áàãâäéèêëíìîïóòõôöúùûüçñ',
+        'aaaaaeeeeiiiiooooouuuucn'
+      )`;
+
+      const params: unknown[] = [];
+      const conditions: string[] = [`${publicNameExpr} IS NOT NULL`];
+
+      if (tokens.length > 0) {
+        for (const token of tokens) {
+          params.push(`%${token}%`);
+          conditions.push(`${normalizedNameExpr} LIKE $${params.length} ESCAPE '\\'`);
+        }
+      } else if (caller?.id && !includeSelfOnEmpty) {
+        params.push(caller.id);
+        conditions.push(`u.id <> $${params.length}`);
+      }
+
+      const orderClause =
+        tokens.length > 0
+          ? 'ORDER BY runs_count DESC, display_name ASC'
+          : 'ORDER BY runs_count DESC, u.created_at DESC, display_name ASC';
 
       const rows = await dbQuery<{
         id: string;
-        name: string;
+        display_name: string;
         profile_picture: string | null;
         runs_count: number;
       }>(
-        normalized
-          ? `SELECT
-               u.id,
-               u.name,
-               u.profile_picture,
-               (
-                 (SELECT COUNT(*) FROM cloud_runs cr WHERE cr.user_id = u.id) +
-                 (SELECT COUNT(*) FROM runs sr WHERE sr.user_id = u.id)
-               )::int AS runs_count
-             FROM users u
-             WHERE u.name IS NOT NULL
-               AND TRIM(u.name) <> ''
-               AND translate(
-                 lower(u.name),
-                 'áàãâäéèêëíìîïóòõôöúùûüçñ',
-                 'aaaaaeeeeiiiiooooouuuucn'
-               ) LIKE $1 ESCAPE '\\'
-             ORDER BY runs_count DESC, u.name ASC
-             LIMIT 30`
-          : `SELECT
-               u.id,
-               u.name,
-               u.profile_picture,
-               (
-                 (SELECT COUNT(*) FROM cloud_runs cr WHERE cr.user_id = u.id) +
-                 (SELECT COUNT(*) FROM runs sr WHERE sr.user_id = u.id)
-               )::int AS runs_count
-             FROM users u
-             WHERE u.name IS NOT NULL
-               AND TRIM(u.name) <> ''
-               AND ($1::text IS NULL OR u.id <> $1)
-             ORDER BY runs_count DESC, u.created_at DESC
-             LIMIT 25`,
-        normalized ? [pattern] : [caller?.id ?? null]
+        `SELECT
+           u.id,
+           ${publicNameExpr} AS display_name,
+           u.profile_picture,
+           (
+             (SELECT COUNT(*) FROM cloud_runs cr WHERE cr.user_id = u.id) +
+             (SELECT COUNT(*) FROM runs sr WHERE sr.user_id = u.id)
+           )::int AS runs_count
+         FROM users u
+         WHERE ${conditions.join(' AND ')}
+         ${orderClause}
+         LIMIT 100`,
+        params
       );
 
       let friendSet = new Set<string>();
@@ -186,9 +215,10 @@ export function registerSocialRoutes(app: Express): void {
       return res.json({
         currentUserId: caller?.id ?? null,
         authenticated: Boolean(caller),
+        totalCount: rows.rows.length,
         users: rows.rows.map((row) => ({
           id: row.id,
-          name: getPublicDisplayName(row.name),
+          name: getPublicDisplayName(row.display_name),
           avatarUrl: row.profile_picture || undefined,
           runsCount: Number(row.runs_count) || 0,
           isFriend: friendSet.has(row.id),

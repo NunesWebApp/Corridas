@@ -15,7 +15,8 @@ export interface AuthenticatedSessionUser {
   email: string | null;
   name: string | null;
   profilePicture: string | null;
-  authSource: 'firebase' | 'strava';
+  authSource: 'firebase' | 'strava' | 'local';
+  hasPassword: boolean;
 }
 
 export interface SessionAuthRequest extends Request {
@@ -25,9 +26,12 @@ export interface SessionAuthRequest extends Request {
 /**
  * Resolves the authenticated user from either:
  * 1. Firebase ID Token (`Authorization: Bearer <token>`), OR
- * 2. Strava HTTP-only session cookie (`corridas_strava_session`).
+ * 2. HTTP-only DB session cookie (`corridas_strava_session` — shared by Strava and Direct App accounts).
  */
 export async function resolveSessionUser(req: Request): Promise<AuthenticatedSessionUser | null> {
+  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  const stravaSessionUserId = sid ? await getSessionUserId(sid) : null;
+
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
@@ -39,7 +43,11 @@ export async function resolveSessionUser(req: Request): Promise<AuthenticatedSes
             decoded.uid,
             decoded.email ?? null,
             decoded.name ?? null,
-            decoded.picture ?? null
+            decoded.picture ?? null,
+            {
+              emailVerified: Boolean(decoded.email_verified),
+              stravaSessionUserId,
+            }
           );
           if (user) {
             return {
@@ -49,18 +57,18 @@ export async function resolveSessionUser(req: Request): Promise<AuthenticatedSes
               name: user.name ?? decoded.name ?? null,
               profilePicture: user.profilePicture ?? decoded.picture ?? null,
               authSource: 'firebase',
+              hasPassword: Boolean(user.passwordHash),
             };
           }
         }
       } catch {
-        // Fall through to Strava session cookie if Bearer token was expired/invalid
+        // Fall through to DB session cookie if Bearer token was expired/invalid
       }
     }
   }
 
-  const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  if (sid) {
-    const userId = await getSessionUserId(sid);
+  if (stravaSessionUserId) {
+    const userId = stravaSessionUserId;
     if (userId) {
       const result = await dbQuery<{
         id: string;
@@ -68,8 +76,10 @@ export async function resolveSessionUser(req: Request): Promise<AuthenticatedSes
         email: string | null;
         name: string | null;
         profile_picture: string | null;
+        strava_athlete_id: number | null;
+        has_password: boolean;
       }>(
-        'SELECT id, uid, email, name, profile_picture FROM users WHERE id = $1 LIMIT 1',
+        'SELECT id, uid, email, name, profile_picture, strava_athlete_id, (password_hash IS NOT NULL) AS has_password FROM users WHERE id = $1 LIMIT 1',
         [userId]
       );
       const row = result.rows[0];
@@ -80,7 +90,8 @@ export async function resolveSessionUser(req: Request): Promise<AuthenticatedSes
           email: row.email ?? null,
           name: row.name ?? null,
           profilePicture: row.profile_picture ?? null,
-          authSource: 'strava',
+          authSource: row.strava_athlete_id ? 'strava' : 'local',
+          hasPassword: Boolean(row.has_password),
         };
       }
     }
@@ -98,7 +109,7 @@ export async function requireSessionUser(
     const user = await resolveSessionUser(req);
     if (!user) {
       res.status(401).json({
-        error: 'Entre na sua conta Google ou conecte o Strava para continuar.',
+        error: 'Entre na sua conta ou faça seu cadastro direto no app para continuar.',
         code: 'AUTH_REQUIRED',
       });
       return;

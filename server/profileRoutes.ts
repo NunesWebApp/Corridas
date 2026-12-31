@@ -10,6 +10,7 @@ import {
   updateUserProfileById,
 } from '../src/db/users.ts';
 import { isValidCPF, unformatCPF } from '../src/utils/cpf.ts';
+import { isAllowedRequestOrigin } from './oauthHelpers.ts';
 import { requireSessionUser, type SessionAuthRequest } from './sessionAuth.ts';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -51,6 +52,7 @@ export function registerProfileRoutes(app: Express) {
         authenticated: true,
         userId: user.id,
         provider: user.authSource,
+        hasPassword: Boolean(user.hasPassword),
         profile: profile ?? {
           name: user.name ?? '',
           fullName: '',
@@ -66,6 +68,10 @@ export function registerProfileRoutes(app: Express) {
 
   app.put('/api/profile', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
     try {
+      const origin = req.headers.origin;
+      if (origin && !isAllowedRequestOrigin(origin, req)) {
+        return res.status(403).json({ error: 'Origem da requisição não permitida.' });
+      }
       const user = req.sessionUser;
       if (!user) {
         return res.status(401).json({ error: 'Não autenticado.' });
@@ -119,6 +125,7 @@ export function registerProfileRoutes(app: Express) {
         authenticated: true,
         userId: user.id,
         provider: user.authSource,
+        hasPassword: Boolean(user.hasPassword),
         profile: updated,
       });
     } catch (error) {

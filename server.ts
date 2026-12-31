@@ -11,6 +11,7 @@ import { registerCloudRunsRoutes } from './server/cloudRunsRoutes.ts';
 import { registerFeedRoutes } from './server/feedRoutes.ts';
 import { registerProfileRoutes } from './server/profileRoutes.ts';
 import { registerSocialRoutes } from './server/socialRoutes.ts';
+import { registerLocalAuthRoutes } from './server/localAuthRoutes.ts';
 import { closePool } from './src/db/index.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1167,6 +1168,7 @@ async function startServer() {
   registerFeedRoutes(app);
   registerProfileRoutes(app);
   registerSocialRoutes(app);
+  registerLocalAuthRoutes(app);
 
   let aiClient: GoogleGenAI | null = null;
   let aiClientKey = '';

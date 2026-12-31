@@ -151,18 +151,29 @@ async function sessionSocialFetch(input: string, init: RequestInit = {}): Promis
   return fetch(input, { ...init, headers, credentials: 'include' });
 }
 
-export async function searchPublicAthletes(query: string): Promise<{
+export async function searchPublicAthletes(
+  query: string,
+  options?: { includeSelf?: boolean }
+): Promise<{
+  ok: boolean;
   currentUserId: string | null;
   authenticated: boolean;
+  totalCount: number;
   users: PublicAthleteSummary[];
 }> {
   try {
-    const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
-    const res = await sessionSocialFetch(`/api/social/users${qs}`);
-    if (!res.ok) return { currentUserId: null, authenticated: false, users: [] };
+    const params = new URLSearchParams();
+    if (query.trim()) params.set('q', query.trim());
+    if (options?.includeSelf) params.set('includeSelf', '1');
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await sessionSocialFetch(`/api/social/users${qs}`, { cache: 'no-store' });
+    if (!res.ok) {
+      return { ok: false, currentUserId: null, authenticated: false, totalCount: 0, users: [] };
+    }
     const data = (await res.json()) as {
       currentUserId?: string | null;
       authenticated?: boolean;
+      totalCount?: number;
       users?: PublicAthleteSummary[];
     };
     const safeUsers = (data.users || []).map((u) => ({
@@ -170,12 +181,14 @@ export async function searchPublicAthletes(query: string): Promise<{
       avatarUrl: u.avatarUrl && isSafeFeedImageUrl(u.avatarUrl) ? u.avatarUrl : undefined,
     }));
     return {
+      ok: true,
       currentUserId: data.currentUserId ?? null,
       authenticated: Boolean(data.authenticated),
+      totalCount: typeof data.totalCount === 'number' ? data.totalCount : safeUsers.length,
       users: safeUsers,
     };
   } catch {
-    return { currentUserId: null, authenticated: false, users: [] };
+    return { ok: false, currentUserId: null, authenticated: false, totalCount: 0, users: [] };
   }
 }
 
