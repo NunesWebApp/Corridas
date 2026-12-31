@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import crypto from 'node:crypto';
 import { dbQuery } from './db.ts';
 import { sendPushToUser } from './pushRoutes.ts';
 import { getStravaRedirectUri } from './oauthHelpers.ts';
@@ -146,50 +145,96 @@ export async function exchangeCodeForTokens(code: string): Promise<StravaTokenRe
   return data as StravaTokenResponse;
 }
 
-export async function upsertUserAndStravaConnection(
+export class StravaAccountConflictError extends Error {
+  constructor() {
+    super(
+      'Esta conta Strava já está vinculada a outro perfil no aplicativo. Desconecte-a da outra conta antes de vincular aqui.'
+    );
+    this.name = 'StravaAccountConflictError';
+  }
+}
+
+/**
+ * Links a Strava OAuth connection strictly to an existing native user (`targetUserId`).
+ * Never overwrites `users.name`, `users.profile_picture`, `users.cpf`, `users.full_name`,
+ * `users.birth_date`, or `users.email`. Strava display metadata stays isolated in `strava_connections`.
+ */
+export async function linkStravaConnectionToUser(
+  targetUserId: string,
   tokenData: StravaTokenResponse,
   scopeText?: string
-): Promise<{ userId: string; athleteId: number; name: string }> {
+): Promise<{ userId: string; athleteId: number; stravaName: string; stravaAvatar: string | null }> {
   const athlete = tokenData.athlete;
   if (!athlete?.id) {
     throw new Error('Resposta do Strava não trouxe o identificador do atleta.');
   }
   const athleteId = Number(athlete.id);
-  const fullName = [athlete.firstname, athlete.lastname].filter(Boolean).join(' ').trim() || `Atleta #${athleteId}`;
-  const avatar = athlete.profile_medium || athlete.profile || null;
+  const stravaName =
+    [athlete.firstname, athlete.lastname].filter(Boolean).join(' ').trim() ||
+    `Atleta #${athleteId}`;
+  const stravaAvatar = athlete.profile_medium || athlete.profile || null;
 
-  const existingUser = await dbQuery<{ id: string }>(
-    'SELECT id FROM users WHERE strava_athlete_id = $1 LIMIT 1',
+  // Verify the native user exists
+  const targetUserRes = await dbQuery<{ id: string }>(
+    'SELECT id FROM users WHERE id = $1 LIMIT 1',
+    [targetUserId]
+  );
+  if (!targetUserRes.rows[0]?.id) {
+    throw new Error('Perfil nativo não encontrado para vincular a conta Strava.');
+  }
+
+  // Check whether this Strava athlete is already linked to a different user
+  const existingConnRes = await dbQuery<{
+    user_id: string;
+    has_native_identity: boolean;
+  }>(
+    `SELECT sc.user_id,
+            (u.uid IS NOT NULL OR u.cpf IS NOT NULL OR u.password_hash IS NOT NULL) AS has_native_identity
+       FROM strava_connections sc
+       JOIN users u ON u.id = sc.user_id
+      WHERE sc.strava_athlete_id = $1
+      LIMIT 1`,
     [athleteId]
   );
 
-  let userId: string;
-  if (existingUser.rows[0]?.id) {
-    userId = existingUser.rows[0].id;
+  const existingConn = existingConnRes.rows[0];
+  if (existingConn && existingConn.user_id !== targetUserId) {
+    if (existingConn.has_native_identity) {
+      throw new StravaAccountConflictError();
+    }
+    // Migrate legacy Strava-only stub runs cleanly to the native profile before transferring connection
     await dbQuery(
-      'UPDATE users SET name = $1, profile_picture = $2 WHERE id = $3',
-      [fullName, avatar, userId]
+      `UPDATE runs
+          SET user_id = $1
+        WHERE user_id = $2
+          AND strava_activity_id NOT IN (
+            SELECT strava_activity_id FROM runs WHERE user_id = $1
+          )`,
+      [targetUserId, existingConn.user_id]
     );
-  } else {
-    userId = crypto.randomUUID();
-    await dbQuery(
-      'INSERT INTO users (id, strava_athlete_id, name, profile_picture) VALUES ($1, $2, $3, $4)',
-      [userId, athleteId, fullName, avatar]
-    );
+    await dbQuery('DELETE FROM strava_connections WHERE user_id = $1', [existingConn.user_id]);
   }
 
+  // Upsert EXCLUSIVELY in strava_connections — native `users` profile remains untouched
   await dbQuery(
-    `INSERT INTO strava_connections (user_id, strava_athlete_id, access_token, refresh_token, expires_at, scope, connected_at)
-     VALUES ($1, $2, $3, $4, $5, $6, NOW())
+    `INSERT INTO strava_connections (
+       user_id, strava_athlete_id, strava_athlete_name, strava_athlete_avatar,
+       access_token, refresh_token, expires_at, scope, connected_at
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
      ON CONFLICT (user_id) DO UPDATE SET
        strava_athlete_id = EXCLUDED.strava_athlete_id,
+       strava_athlete_name = EXCLUDED.strava_athlete_name,
+       strava_athlete_avatar = EXCLUDED.strava_athlete_avatar,
        access_token = EXCLUDED.access_token,
        refresh_token = EXCLUDED.refresh_token,
        expires_at = EXCLUDED.expires_at,
        scope = COALESCE(EXCLUDED.scope, strava_connections.scope)`,
     [
-      userId,
+      targetUserId,
       athleteId,
+      stravaName,
+      stravaAvatar,
       tokenData.access_token,
       tokenData.refresh_token,
       Math.floor(tokenData.expires_at),
@@ -197,7 +242,7 @@ export async function upsertUserAndStravaConnection(
     ]
   );
 
-  return { userId, athleteId, name: fullName };
+  return { userId: targetUserId, athleteId, stravaName, stravaAvatar };
 }
 
 /**
@@ -529,6 +574,10 @@ export async function handleStravaWebhookActivityEvent(
   }
 }
 
+/**
+ * Disconnects ONLY the Strava integration for `userId`.
+ * Preserves the native user profile, active native sessions, and all historical runs (`runs` & `cloud_runs`).
+ */
 export async function disconnectStravaAccount(userId: string): Promise<void> {
   try {
     const accessToken = await getValidAccessToken(userId);
@@ -542,5 +591,4 @@ export async function disconnectStravaAccount(userId: string): Promise<void> {
   }
 
   await dbQuery('DELETE FROM strava_connections WHERE user_id = $1', [userId]);
-  await dbQuery('DELETE FROM sessions WHERE user_id = $1', [userId]);
 }

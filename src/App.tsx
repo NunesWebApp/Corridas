@@ -127,6 +127,7 @@ import WeekdaySelector, {
 import LiveTrackerModal from './components/LiveTrackerModal';
 import ArchivedPlansSection from './components/ArchivedPlansSection';
 import SplashScreen from './components/SplashScreen';
+import NewYearCelebration from './components/NewYearCelebration';
 import { initAudioUnlock, playSound } from './utils/audio';
 import type { PaceZone } from './utils/runZones';
 import {
@@ -4680,10 +4681,12 @@ export default function App() {
               onMergeCloudRuns={handleCloudRunsMerged}
             />
 
-            {/* Sincronização Automática Strava (OAuth 2.0) */}
+            {/* Sincronização Automática Strava (OAuth 2.0 — desacoplada do perfil nativo) */}
             <StravaConnectCard
               onSyncedRuns={handleStravaApiRunsMerged}
               onAthleteLoaded={athlete => setStravaAthlete(athlete)}
+              onRequireAuth={() => setIsProfileModalOpen(true)}
+              authRefreshSignal={isCloudSessionActive ? 1 : 0}
             />
 
             {/* Importar arquivos de treino (FIT / TCX / GPX / CSV) */}
@@ -6714,6 +6717,10 @@ export default function App() {
       )}
       <GoalCelebration celebration={celebration} onClose={() => setCelebration(null)} />
       <MotivationToast toast={toast} onClose={() => setToast(null)} />
+      <NewYearCelebration
+        athleteName={athleteMeta.name || undefined}
+        isSplashVisible={showSplash}
+      />
       {showSplash && <SplashScreen onFinish={handleFinishSplash} />}
     </div>
   );

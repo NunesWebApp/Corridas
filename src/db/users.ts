@@ -81,7 +81,9 @@ export async function getOrCreateFirebaseUser(
         .set({
           email: sql`COALESCE(NULLIF(${users.email}, ''), ${email ?? null})`,
           name: sql`COALESCE(NULLIF(${users.name}, ''), ${name ?? null})`,
-          ...(profilePicture ? { profilePicture } : {}),
+          ...(profilePicture
+            ? { profilePicture: sql`COALESCE(NULLIF(${users.profilePicture}, ''), ${profilePicture})` }
+            : {}),
         })
         .where(eq(users.id, existingByUid[0].id))
         .returning();
@@ -134,7 +136,9 @@ export async function getOrCreateFirebaseUser(
         set: {
           email: sql`COALESCE(NULLIF(${users.email}, ''), ${normalizedEmail})`,
           name: sql`COALESCE(NULLIF(${users.name}, ''), ${name ?? null})`,
-          ...(profilePicture ? { profilePicture } : {}),
+          ...(profilePicture
+            ? { profilePicture: sql`COALESCE(NULLIF(${users.profilePicture}, ''), ${profilePicture})` }
+            : {}),
         },
       })
       .returning();

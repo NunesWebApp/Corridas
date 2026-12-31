@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { normalizeAppLanguage } from '../i18n';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
+  BarChart3,
   Camera,
   Check,
   CheckCircle2,
@@ -57,6 +58,8 @@ import {
 } from '../utils/athleteProfile';
 import { formatCPF, isValidCPF, unformatCPF } from '../utils/cpf';
 import { isSafeAvatarUrl } from '../utils/photoStore';
+import { checkIsAdminUser } from '../utils/sponsorMetrics';
+import SponsorReportModal from './SponsorReportModal';
 
 interface AthleteProfileModalProps {
   meta: AthleteMeta;
@@ -149,6 +152,8 @@ export default function AthleteProfileModal({
   const [error, setError] = useState('');
   const [showEmailInUseActions, setShowEmailInUseActions] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [isSponsorReportOpen, setIsSponsorReportOpen] = useState(false);
 
   // Cropper state
   const [cropSourceUrl, setCropSourceUrl] = useState<string | null>(null);
@@ -176,8 +181,12 @@ export default function AthleteProfileModal({
     let active = true;
     const refreshSession = async () => {
       await refreshCurrentFirebaseUser();
-      const status = await checkRemoteProfileSession();
+      const [status, adminFlag] = await Promise.all([
+        checkRemoteProfileSession(),
+        checkIsAdminUser(),
+      ]);
       if (!active) return;
+      setIsAdmin(adminFlag);
       setCloudSession({
         checked: true,
         authenticated: status.authenticated,
@@ -225,7 +234,12 @@ export default function AthleteProfileModal({
   const isEmailValid = isDirectMode
     ? cleanEmail.length === 0 || ATHLETE_EMAIL_REGEX.test(cleanEmail)
     : ATHLETE_EMAIL_REGEX.test(cleanEmail);
-  const isPasswordValid = hasExistingPassword
+  const hasFederatedAuth = Boolean(
+    hasFirebaseGoogleProvider() ||
+      (cloudSession.authenticated && (cloudSession.provider === 'strava' || cloudSession.provider === 'firebase'))
+  );
+  const isPasswordOptionalNow = Boolean(hasExistingPassword || (!isDirectMode && hasFederatedAuth));
+  const isPasswordValid = isPasswordOptionalNow
     ? password.length === 0 || password.length >= 6
     : password.length >= 6;
 
@@ -537,6 +551,7 @@ export default function AthleteProfileModal({
         cpf: cleanCpfDigits || remote?.cpf || '',
         email: cleanEmail || remote?.email || googleEmail || '',
         hasPassword: hasPwdNow,
+        authMethod: hasPwdNow ? 'email' : 'google',
         showOnShareCard,
       };
 
@@ -756,9 +771,8 @@ export default function AthleteProfileModal({
           if (!directResult.ok) {
             if (directResult.status === 409) {
               setCpfConflictError(directResult.error);
-              if (directResult.code === 'CPF_ALREADY_REGISTERED') {
-                setError(directResult.error);
-              }
+              setError(directResult.error);
+              setShowEmailInUseActions(true);
             } else {
               setError(directResult.error);
             }
@@ -921,11 +935,20 @@ export default function AthleteProfileModal({
         passwordConfirmed = true;
       }
 
-      const nextMeta = buildCurrentMeta(passwordConfirmed);
+      const resolvedAuthMethod: AthleteAuthMethod = passwordConfirmed
+        ? 'email'
+        : cloudSession.provider === 'strava'
+          ? 'strava'
+          : hasFirebaseGoogleProvider()
+            ? 'google'
+            : meta.authMethod || 'email';
+      const nextMeta = buildCurrentMeta(passwordConfirmed, resolvedAuthMethod);
       const remoteResult = await saveRemoteAthleteProfile(nextMeta);
       if (!remoteResult.ok) {
         if (remoteResult.status === 409) {
           setCpfConflictError(remoteResult.error);
+          setError(remoteResult.error);
+          setShowEmailInUseActions(true);
         } else {
           setError(remoteResult.error);
         }
@@ -1708,7 +1731,7 @@ export default function AthleteProfileModal({
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="athlete-password" className="text-xs font-bold text-slate-200 block">
-                      {t('profile.passwordLabel')} {!hasExistingPassword && <span className="text-amber-400">*</span>}
+                      {t('profile.passwordLabel')} {!isPasswordOptionalNow && <span className="text-amber-400">*</span>}
                     </label>
                     {!isDirectMode && (
                       <button
@@ -1800,6 +1823,21 @@ export default function AthleteProfileModal({
                     <div className="flex flex-wrap gap-2 pt-0.5">
                       <button
                         type="button"
+                        onClick={() => {
+                          setLoginEmail(cleanEmail || loginEmail);
+                          setLoginCpf(cpf || loginCpf);
+                          setLoginMethod(isDirectMode ? 'cpf' : 'email');
+                          setAuthMode('login');
+                          setError('');
+                          setShowEmailInUseActions(false);
+                        }}
+                        className="flex-1 min-w-[120px] py-2 px-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-[#101830] font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        <span>{t('profile.tabLogin')}</span>
+                      </button>
+                      <button
+                        type="button"
                         disabled={signingInGoogle}
                         onClick={() => void handleConnectGoogleAndSync()}
                         className="flex-1 min-w-[140px] py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
@@ -1807,14 +1845,16 @@ export default function AthleteProfileModal({
                         {signingInGoogle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LogIn className="w-3.5 h-3.5" />}
                         <span>{t('profile.googleBtn')}</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={openResetPanel}
-                        className="py-2 px-3 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-300 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <KeyRound className="w-3.5 h-3.5" />
-                        <span>{t('profile.forgotPasswordLink')}</span>
-                      </button>
+                      {!isDirectMode && (
+                        <button
+                          type="button"
+                          onClick={openResetPanel}
+                          className="py-2 px-3 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-300 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>{t('profile.forgotPasswordLink')}</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1843,10 +1883,24 @@ export default function AthleteProfileModal({
                     : t('profile.doneBtn')}
                 </span>
               </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setIsSponsorReportOpen(true)}
+                  className="w-full py-2.5 px-3 rounded-xl border border-amber-400/35 bg-amber-400/10 hover:bg-amber-400/20 text-amber-300 font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>Central de Patrocinadores (Relatório Mensal)</span>
+                </button>
+              )}
             </>
           )}
         </div>
       </div>
+      {isAdmin && isSponsorReportOpen && (
+        <SponsorReportModal onClose={() => setIsSponsorReportOpen(false)} />
+      )}
     </div>
   );
 }

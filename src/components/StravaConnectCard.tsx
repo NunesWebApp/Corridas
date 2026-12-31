@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { useTranslation } from 'react-i18next';
 import {
   RefreshCw,
@@ -12,7 +13,9 @@ import {
   LogOut,
   Activity,
   Settings2,
+  UserCheck,
 } from 'lucide-react';
+import { auth } from '../lib/firebase';
 import { trackEvent } from '../utils/analytics';
 
 export interface SyncedStravaRun {
@@ -44,6 +47,7 @@ interface StravaAthlete {
 interface StravaStatusResponse {
   configured: boolean;
   missingConfig?: string[];
+  authenticated?: boolean;
   connected: boolean;
   athlete?: StravaAthlete;
   lastSyncedAt?: string | null;
@@ -56,6 +60,27 @@ interface StravaStatusResponse {
 interface StravaConnectCardProps {
   onSyncedRuns: (runs: SyncedStravaRun[]) => { added: number; updated: number };
   onAthleteLoaded?: (athlete: StravaAthlete | null) => void;
+  onRequireAuth?: () => void;
+  authRefreshSignal?: number;
+}
+
+async function stravaApiFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (auth?.currentUser) {
+    try {
+      const token = await auth.currentUser.getIdToken();
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+    } catch {
+      // Fall back to HttpOnly DB session cookie
+    }
+  }
+  return fetch(url, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
 }
 
 function StravaChevronIcon({ className = 'w-4 h-4' }: { className?: string }) {
@@ -91,6 +116,8 @@ function formatLastSync(
 export default function StravaConnectCard({
   onSyncedRuns,
   onAthleteLoaded,
+  onRequireAuth,
+  authRefreshSignal,
 }: StravaConnectCardProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage || i18n.language || 'pt-BR';
@@ -109,7 +136,7 @@ export default function StravaConnectCard({
   onAthleteLoadedRef.current = onAthleteLoaded;
 
   const loadActivitiesAndMerge = useCallback(async (showSummary = false) => {
-    const resp = await fetch('/api/strava/activities', { credentials: 'include' });
+    const resp = await stravaApiFetch('/api/strava/activities');
     if (!resp.ok) return;
     const data = (await resp.json()) as { runs?: SyncedStravaRun[] };
     if (Array.isArray(data.runs)) {
@@ -142,7 +169,7 @@ export default function StravaConnectCard({
 
   const fetchStatus = useCallback(async (pullRunsIfConnected = false) => {
     try {
-      const resp = await fetch('/api/strava/status', { credentials: 'include' });
+      const resp = await stravaApiFetch('/api/strava/status');
       if (!resp.ok) {
         let errorMsg = t('strava.statusError');
         try {
@@ -195,6 +222,9 @@ export default function StravaConnectCard({
         config: t('strava.configError'),
         db: t('strava.dbError'),
         token: t('strava.tokenError'),
+        auth: 'Entre no seu Perfil do Atleta antes de conectar sua conta Strava.',
+        conflict:
+          'Esta conta Strava já está vinculada a outro perfil no app. Desconecte-a da outra conta antes de vincular aqui.',
       };
       setFeedback({
         type: 'error',
@@ -203,6 +233,20 @@ export default function StravaConnectCard({
     }
     void fetchStatus(false);
   }, [fetchStatus, t]);
+
+  // Refresh Strava connection status whenever native Firebase/App auth changes
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, () => {
+      void fetchStatus(false);
+    });
+    return () => unsubscribe();
+  }, [fetchStatus]);
+
+  useEffect(() => {
+    if (typeof authRefreshSignal === 'number' && authRefreshSignal > 0) {
+      void fetchStatus(false);
+    }
+  }, [authRefreshSignal, fetchStatus]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -247,8 +291,6 @@ export default function StravaConnectCard({
     setFeedback(null);
     setConnecting(true);
 
-    // On mobile browsers and standalone PWAs (not embedded in an iframe),
-    // use a same-tab redirect so state & session cookies stay in the exact same cookie jar.
     const isInIframe = (() => {
       try {
         return window.self !== window.top;
@@ -260,20 +302,25 @@ export default function StravaConnectCard({
       /iphone|ipad|ipod|android/i.test(navigator.userAgent) ||
       window.matchMedia('(display-mode: standalone)').matches;
 
-    if (!isInIframe && isMobileOrStandalone) {
-      window.location.href = '/api/strava/connect?mode=redirect';
-      return;
-    }
-
     try {
-      const resp = await fetch('/api/strava/connect', { credentials: 'include' });
-      const data = (await resp.json()) as { url?: string; error?: string };
+      // Always initiate via authenticated fetch so native userId (Firebase Bearer OR DB cookie) is bound into oauth_states
+      const resp = await stravaApiFetch('/api/strava/connect');
+      const data = (await resp.json()) as { url?: string; error?: string; code?: string };
       if (!resp.ok || !data.url) {
+        if (resp.status === 401 && data.code === 'AUTH_REQUIRED') {
+          setStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+        }
         setFeedback({
           type: 'error',
           text: data.error || t('strava.connectError'),
         });
         setConnecting(false);
+        return;
+      }
+
+      // On mobile browsers and standalone PWAs (outside iframe), navigate directly to Strava's authorize URL
+      if (!isInIframe && isMobileOrStandalone) {
+        window.location.href = data.url;
         return;
       }
 
@@ -284,7 +331,6 @@ export default function StravaConnectCard({
       );
 
       if (!popup) {
-        // Fallback for mobile browsers that block popups
         window.location.href = data.url;
         return;
       }
@@ -314,9 +360,8 @@ export default function StravaConnectCard({
     setFeedback(null);
     setSyncing(true);
     try {
-      const resp = await fetch('/api/strava/sync', {
+      const resp = await stravaApiFetch('/api/strava/sync', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
       });
       const data = (await resp.json()) as {
@@ -365,9 +410,8 @@ export default function StravaConnectCard({
     setFeedback(null);
     setDisconnecting(true);
     try {
-      const resp = await fetch('/api/strava/disconnect', {
+      const resp = await stravaApiFetch('/api/strava/disconnect', {
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
       });
       if (!resp.ok) {
@@ -378,6 +422,7 @@ export default function StravaConnectCard({
         return;
       }
       setConfirmDisconnect(false);
+      onAthleteLoadedRef.current?.(null);
       setStatus(prev =>
         prev
           ? {
@@ -391,7 +436,7 @@ export default function StravaConnectCard({
       );
       setFeedback({
         type: 'success',
-        text: t('strava.disconnectSuccess'),
+        text: 'Strava desconectado. Seu perfil de atleta e suas corridas continuam salvos normalmente no app.',
       });
       trackEvent('strava_disconnected');
     } catch {
@@ -472,6 +517,9 @@ export default function StravaConnectCard({
               </div>
             )}
             <div className="min-w-0 flex-1">
+              <div className="text-[10px] font-bold uppercase tracking-wide text-[#FC5200]">
+                Conectado no Strava como
+              </div>
               <div className="text-xs font-extrabold text-slate-900 truncate">
                 {status.athlete.name}
               </div>
@@ -488,6 +536,9 @@ export default function StravaConnectCard({
               </div>
             </div>
           </div>
+          <p className="text-[10.5px] text-slate-500 leading-snug">
+            Sincronização apenas de corridas. Seu nome, foto e dados do Perfil do Atleta no app continuam independentes.
+          </p>
 
           <div className="space-y-2">
             <button
@@ -537,6 +588,27 @@ export default function StravaConnectCard({
             )}
           </div>
         </div>
+      ) : status && status.authenticated === false ? (
+        <div className="space-y-2.5">
+          <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-3 space-y-1">
+            <p className="text-xs font-extrabold text-slate-900">
+              Entre no seu Perfil do Atleta primeiro
+            </p>
+            <p className="text-[11px] text-slate-600 leading-snug">
+              Faça login com Google, E-mail ou Direto no App antes de vincular o Strava. Assim o Strava sincroniza apenas suas corridas, sem alterar seu nome, foto ou dados cadastrais no app.
+            </p>
+          </div>
+          {onRequireAuth && (
+            <button
+              type="button"
+              onClick={onRequireAuth}
+              className="w-full h-11 flex items-center justify-center space-x-2 bg-[#101830] hover:bg-[#192447] text-amber-300 px-4 rounded-xl text-xs font-extrabold transition-colors shadow-sm cursor-pointer"
+            >
+              <UserCheck className="w-4 h-4 shrink-0" />
+              <span>Entrar / Criar Perfil do Atleta</span>
+            </button>
+          )}
+        </div>
       ) : (
         <div className="space-y-2.5">
           {status?.redirectUri && (() => {
@@ -581,13 +653,13 @@ export default function StravaConnectCard({
             type="button"
             onClick={handleConnect}
             disabled={connecting || !status}
-            className="w-full h-12 flex items-center justify-center space-x-2.5 bg-[#FC5200] hover:bg-[#e34a00] disabled:opacity-60 text-white px-5 rounded-xl text-sm font-bold tracking-tight transition-colors shadow-sm"
+            className="w-full h-12 flex items-center justify-center space-x-2.5 bg-[#FC5200] hover:bg-[#e34a00] disabled:opacity-60 text-white px-5 rounded-xl text-sm font-bold tracking-tight transition-colors shadow-sm cursor-pointer"
           >
             <StravaChevronIcon className="w-4 h-4 shrink-0" />
             <span>{connecting ? t('strava.openingStrava') : t('strava.connectBtn')}</span>
           </button>
           <p className="text-[10px] text-slate-400 leading-relaxed">
-            {t('strava.privacyNote')}
+            Integração opcional apenas para importar e sincronizar suas corridas. Seu perfil nativo e foto no app não são alterados pelo Strava.
           </p>
         </div>
       )}

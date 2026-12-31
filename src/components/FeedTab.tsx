@@ -47,6 +47,7 @@ import { compressImageToDataUrl, type RunPhoto } from '../utils/photoStore';
 import { getAthleteInitials } from '../utils/athleteProfile';
 import { BADGE_DEFINITIONS } from './BadgesModal';
 import type { SponsorItem } from '../data/sponsors';
+import { trackSponsorMetric, type SponsorChannel } from '../utils/sponsorMetrics';
 import {
   buildHybridFeedItems,
   decodePolylineToSvgPath,
@@ -195,12 +196,61 @@ function isSafeHttpUrl(url?: string): boolean {
 
 function NativeSponsorCard({ sponsor }: { sponsor: SponsorItem }) {
   const { t } = useTranslation();
+  const cardRef = useRef<HTMLElement | null>(null);
+  const impressedRef = useRef(false);
   const phoneDigits = sanitizeDigits(sponsor.contact?.phoneRaw);
   const instagramHandle = (sponsor.contact?.instagram || '').replace(/^@/, '').trim();
   const hasSite = isSafeHttpUrl(sponsor.url);
 
+  // Track unique impression when the Feed sponsor card becomes visible in the viewport
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || impressedRef.current) return;
+
+    const recordImpression = () => {
+      if (impressedRef.current) return;
+      impressedRef.current = true;
+      trackSponsorMetric({
+        sponsorId: sponsor.id,
+        sponsorName: sponsor.name,
+        eventType: 'impression',
+        placement: 'feed',
+      });
+    };
+
+    if (typeof IntersectionObserver === 'undefined') {
+      recordImpression();
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          recordImpression();
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.4 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [sponsor.id, sponsor.name]);
+
+  const handleFeedSponsorClick = (channel: SponsorChannel) => {
+    trackSponsorMetric({
+      sponsorId: sponsor.id,
+      sponsorName: sponsor.name,
+      eventType: 'click',
+      placement: 'feed',
+      channel,
+    });
+  };
+
   return (
-    <article className="bg-white rounded-3xl border border-slate-200/80 shadow-xs p-4 space-y-3">
+    <article
+      ref={cardRef}
+      className="bg-white rounded-3xl border border-slate-200/80 shadow-xs p-4 space-y-3"
+    >
       <div className="flex items-center justify-between gap-2">
         <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
           {t('feed.partnerLabel')}
@@ -248,6 +298,7 @@ function NativeSponsorCard({ sponsor }: { sponsor: SponsorItem }) {
           <>
             <a
               href={`tel:+${phoneDigits}`}
+              onClick={() => handleFeedSponsorClick('phone')}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 transition-colors"
             >
               <Phone className="w-3 h-3" />
@@ -257,6 +308,7 @@ function NativeSponsorCard({ sponsor }: { sponsor: SponsorItem }) {
               href={`https://wa.me/${phoneDigits}`}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => handleFeedSponsorClick('whatsapp')}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors"
             >
               <span>WhatsApp</span>
@@ -268,6 +320,7 @@ function NativeSponsorCard({ sponsor }: { sponsor: SponsorItem }) {
             href={`https://instagram.com/${encodeURIComponent(instagramHandle)}`}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => handleFeedSponsorClick('instagram')}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-pink-50 hover:bg-pink-100 text-pink-700 border border-pink-200 transition-colors"
           >
             <span>@{instagramHandle}</span>
@@ -278,6 +331,7 @@ function NativeSponsorCard({ sponsor }: { sponsor: SponsorItem }) {
             href={sponsor.url}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => handleFeedSponsorClick('site')}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition-colors ml-auto"
           >
             <Globe className="w-3 h-3" />

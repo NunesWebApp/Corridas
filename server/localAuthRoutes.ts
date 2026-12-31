@@ -142,8 +142,16 @@ export function registerLocalAuthRoutes(app: Express): void {
       const existingRes = await dbQuery<{
         id: string;
         has_password: boolean;
+        has_firebase: boolean;
+        has_strava: boolean;
       }>(
-        'SELECT id, (password_hash IS NOT NULL) AS has_password FROM users WHERE cpf = $1 LIMIT 1',
+        `SELECT id,
+                (password_hash IS NOT NULL) AS has_password,
+                (uid IS NOT NULL) AS has_firebase,
+                (strava_athlete_id IS NOT NULL) AS has_strava
+           FROM users
+          WHERE cpf = $1
+          LIMIT 1`,
         [cleanCpf]
       );
 
@@ -156,15 +164,28 @@ export function registerLocalAuthRoutes(app: Express): void {
           return res.status(409).json({
             error: 'Este CPF já possui cadastro direto no app. Use a aba "Entrar" com seu CPF e senha.',
             code: 'CPF_ALREADY_REGISTERED',
+            existingProvider: 'local',
           });
         }
 
         // Only allow attaching a direct password to an existing CPF row if the caller is already authenticated as that exact user
         const currentSession = await resolveSessionUser(req);
         if (!currentSession || currentSession.id !== existing.id) {
+          const existingProvider = existing.has_strava
+            ? 'strava'
+            : existing.has_firebase
+              ? 'firebase'
+              : 'other';
+          const hintMsg =
+            existingProvider === 'strava'
+              ? 'Este CPF já está cadastrado em uma conta conectada ao Strava. Conecte o Strava ou entre com sua conta original.'
+              : existingProvider === 'firebase'
+                ? 'Este CPF já está cadastrado em uma conta Google / E-mail. Clique em "Entrar" ou "Entrar com Google" para acessar seu cadastro.'
+                : 'Este CPF já está vinculado a outra conta.';
           return res.status(409).json({
-            error: 'Este CPF já está vinculado a outra conta.',
+            error: hintMsg,
             code: 'CPF_CONFLICT',
+            existingProvider,
           });
         }
 

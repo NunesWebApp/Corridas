@@ -42,6 +42,8 @@ export const stravaConnections = pgTable('strava_connections', {
     .primaryKey()
     .references(() => users.id, { onDelete: 'cascade' }),
   stravaAthleteId: bigint('strava_athlete_id', { mode: 'number' }).notNull().unique(),
+  stravaAthleteName: text('strava_athlete_name'),
+  stravaAthleteAvatar: text('strava_athlete_avatar'),
   accessToken: text('access_token').notNull(),
   refreshToken: text('refresh_token').notNull(),
   expiresAt: bigint('expires_at', { mode: 'number' }).notNull(),
@@ -101,6 +103,7 @@ export const oauthStates = pgTable(
   {
     stateHash: text('state_hash').primaryKey(),
     nonceHash: text('nonce_hash').notNull(),
+    userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -312,3 +315,45 @@ export const socialNotifications = pgTable(
     ),
   ]
 );
+
+// Tabela de Eventos de Patrocinadores (Visualizações e Cliques no Diário, Treinador IA e Feed)
+export const sponsorEvents = pgTable(
+  'sponsor_events',
+  {
+    id: serial('id').primaryKey(),
+    sponsorId: text('sponsor_id').notNull(),
+    eventType: text('event_type')
+      .$type<'impression' | 'click' | 'contact_open' | 'about_open'>()
+      .notNull(),
+    placement: text('placement')
+      .$type<'meu_diario' | 'treinador_ia' | 'feed'>()
+      .notNull(),
+    channel: text('channel'),
+    installationId: text('installation_id'),
+    userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_sponsor_events_sponsor_created').on(table.sponsorId, table.createdAt),
+    index('idx_sponsor_events_created_type').on(table.createdAt, table.eventType),
+  ]
+);
+
+// Tabela de Log de Sessões/Acessos Mensais do App
+export const appSessionLogs = pgTable(
+  'app_session_logs',
+  {
+    id: serial('id').primaryKey(),
+    installationId: text('installation_id').notNull(),
+    userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+    platform: text('platform').notNull().default('desktop'),
+    isPwa: boolean('is_pwa').notNull().default(false),
+    sessionCount: integer('session_count').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_app_session_logs_created').on(table.createdAt),
+    index('idx_app_session_logs_install_created').on(table.installationId, table.createdAt),
+  ]
+);
+

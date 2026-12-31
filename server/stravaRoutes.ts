@@ -9,9 +9,7 @@ import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
   consumeOAuthState,
-  createDbSession,
   createOAuthState,
-  deleteDbSession,
   getCookieOptions,
   getExplicitStravaCallbackDomain,
   getSessionUserId,
@@ -21,14 +19,16 @@ import {
   renderOAuthCallbackHtml,
   timingSafeEqualStr,
 } from './oauthHelpers.ts';
+import { resolveSessionUser } from './sessionAuth.ts';
 import {
+  StravaAccountConflictError,
   buildStravaAuthorizeUrl,
   disconnectStravaAccount,
   exchangeCodeForTokens,
   getUserSyncedRuns,
   handleStravaWebhookActivityEvent,
+  linkStravaConnectionToUser,
   syncAthleteActivities,
-  upsertUserAndStravaConnection,
 } from './stravaService.ts';
 
 function getMissingConfig(): string[] {
@@ -40,7 +40,7 @@ function getMissingConfig(): string[] {
 }
 
 export function registerStravaRoutes(app: Express): void {
-  // Status endpoint (never returns tokens)
+  // Status endpoint (resolves native session via Firebase Bearer token OR DB session cookie; never returns tokens)
   app.get('/api/strava/status', async (req: Request, res: Response) => {
     const redirectUri = getStravaRedirectUri(req);
     const callbackDomain = getStravaCallbackDomain(req);
@@ -50,6 +50,7 @@ export function registerStravaRoutes(app: Express): void {
       res.json({
         configured: false,
         missingConfig,
+        authenticated: false,
         connected: false,
         redirectUri,
         callbackDomain,
@@ -64,11 +65,12 @@ export function registerStravaRoutes(app: Express): void {
         res.status(500).json({ error: 'Banco de dados indisponível no momento.' });
         return;
       }
-      const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-      const userId = await getSessionUserId(sid);
-      if (!userId) {
+
+      const sessionUser = await resolveSessionUser(req);
+      if (!sessionUser) {
         res.json({
           configured: true,
+          authenticated: false,
           connected: false,
           redirectUri,
           callbackDomain,
@@ -77,15 +79,15 @@ export function registerStravaRoutes(app: Express): void {
         return;
       }
 
+      const userId = sessionUser.id;
       const result = await dbQuery<{
-        name: string | null;
-        profile_picture: string | null;
         strava_athlete_id: string;
+        strava_athlete_name: string | null;
+        strava_athlete_avatar: string | null;
         last_synced_at: string | null;
       }>(
-        `SELECT u.name, u.profile_picture, sc.strava_athlete_id, sc.last_synced_at
+        `SELECT sc.strava_athlete_id, sc.strava_athlete_name, sc.strava_athlete_avatar, sc.last_synced_at
          FROM strava_connections sc
-         JOIN users u ON u.id = sc.user_id
          WHERE sc.user_id = $1
          LIMIT 1`,
         [userId]
@@ -95,6 +97,7 @@ export function registerStravaRoutes(app: Express): void {
       if (!row) {
         res.json({
           configured: true,
+          authenticated: true,
           connected: false,
           redirectUri,
           callbackDomain,
@@ -110,11 +113,12 @@ export function registerStravaRoutes(app: Express): void {
 
       res.json({
         configured: true,
+        authenticated: true,
         connected: true,
         athlete: {
           id: Number(row.strava_athlete_id),
-          name: row.name || `Atleta #${row.strava_athlete_id}`,
-          avatar: row.profile_picture || undefined,
+          name: row.strava_athlete_name || `Atleta #${row.strava_athlete_id}`,
+          avatar: row.strava_athlete_avatar || undefined,
         },
         lastSyncedAt: row.last_synced_at,
         syncedRunsCount: Number(countRes.rows[0]?.count || 0),
@@ -128,7 +132,7 @@ export function registerStravaRoutes(app: Express): void {
     }
   });
 
-  // Start OAuth flow: stores CSRF state in PostgreSQL + sets browser-bound cookie
+  // Start OAuth flow: binds single-use CSRF state strictly to the authenticated native user
   app.get('/api/strava/connect', async (req: Request, res: Response) => {
     const missingConfig = getMissingConfig();
     if (missingConfig.length > 0) {
@@ -154,7 +158,20 @@ export function registerStravaRoutes(app: Express): void {
         return;
       }
 
-      const { state, nonce } = await createOAuthState();
+      const sessionUser = await resolveSessionUser(req);
+      if (!sessionUser) {
+        if (req.query['mode'] === 'redirect') {
+          res.redirect('/?strava=error&reason=auth');
+          return;
+        }
+        res.status(401).json({
+          code: 'AUTH_REQUIRED',
+          error: 'Entre na sua conta ou crie seu Perfil do Atleta antes de conectar o Strava.',
+        });
+        return;
+      }
+
+      const { state, nonce } = await createOAuthState(sessionUser.id);
       res.cookie(STATE_COOKIE_NAME, nonce, getCookieOptions(req, 15 * 60 * 1000));
 
       const url = buildStravaAuthorizeUrl(state, getStravaRedirectUri(req));
@@ -173,7 +190,7 @@ export function registerStravaRoutes(app: Express): void {
     }
   });
 
-  // OAuth callback (both with and without trailing slash)
+  // OAuth callback (both with and without trailing slash): links Strava exclusively to the bound native user
   app.get(['/api/strava/callback', '/api/strava/callback/'], async (req: Request, res: Response) => {
     const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
     const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
@@ -209,8 +226,8 @@ export function registerStravaRoutes(app: Express): void {
         return;
       }
 
-      const validState = await consumeOAuthState(state, stateNonce);
-      if (!code || !validState) {
+      const stateOutcome = await consumeOAuthState(state, stateNonce);
+      if (!code || !stateOutcome.valid) {
         console.warn('Strava OAuth state validation failed:', {
           hasCode: Boolean(code),
           hasState: Boolean(state),
@@ -229,21 +246,41 @@ export function registerStravaRoutes(app: Express): void {
         return;
       }
 
+      const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+      const targetUserId = stateOutcome.userId || (await getSessionUserId(sid));
+      if (!targetUserId) {
+        res
+          .status(401)
+          .type('html')
+          .send(
+            renderOAuthCallbackHtml(
+              false,
+              'Faça login no seu Perfil do Atleta antes de conectar sua conta Strava.',
+              'auth'
+            )
+          );
+        return;
+      }
+
       const tokenData = await exchangeCodeForTokens(code);
-      const { userId } = await upsertUserAndStravaConnection(tokenData, scope);
-      const rawSession = await createDbSession(userId);
+      await linkStravaConnectionToUser(targetUserId, tokenData, scope);
 
-      res.cookie(SESSION_COOKIE_NAME, rawSession, getCookieOptions(req, 30 * 24 * 60 * 60 * 1000));
-
-      // Trigger initial history import (best-effort so login still succeeds if rate-limited)
+      // Trigger initial history import (best-effort so linking still succeeds if rate-limited)
       try {
-        await syncAthleteActivities(userId, { perPage: 50, maxPages: 3 });
+        await syncAthleteActivities(targetUserId, { perPage: 50, maxPages: 3 });
       } catch (syncErr) {
         console.warn('Initial Strava sync warning:', syncErr);
       }
 
       res.type('html').send(renderOAuthCallbackHtml(true));
     } catch (err) {
+      if (err instanceof StravaAccountConflictError) {
+        res
+          .status(409)
+          .type('html')
+          .send(renderOAuthCallbackHtml(false, err.message, 'conflict'));
+        return;
+      }
       console.error('Strava OAuth callback error:', err);
       res
         .status(500)
@@ -252,7 +289,7 @@ export function registerStravaRoutes(app: Express): void {
     }
   });
 
-  // Get authenticated user's synced runs from PostgreSQL
+  // Get authenticated user's synced Strava runs from PostgreSQL
   app.get('/api/strava/activities', async (req: Request, res: Response) => {
     if (!isDbConfigured()) {
       res.status(500).json({ error: 'Banco de dados indisponível no momento.' });
@@ -260,13 +297,12 @@ export function registerStravaRoutes(app: Express): void {
     }
     try {
       await initDatabase();
-      const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-      const userId = await getSessionUserId(sid);
-      if (!userId) {
-        res.status(401).json({ error: 'Usuário não conectado ao Strava.' });
+      const sessionUser = await resolveSessionUser(req);
+      if (!sessionUser) {
+        res.status(401).json({ error: 'Entre na sua conta para acessar corridas sincronizadas.' });
         return;
       }
-      const runs = await getUserSyncedRuns(userId);
+      const runs = await getUserSyncedRuns(sessionUser.id);
       res.json({ runs });
     } catch (err) {
       console.error('Error loading synced Strava runs:', err);
@@ -286,13 +322,12 @@ export function registerStravaRoutes(app: Express): void {
     }
     try {
       await initDatabase();
-      const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-      const userId = await getSessionUserId(sid);
-      if (!userId) {
-        res.status(401).json({ error: 'Conecte sua conta Strava primeiro.' });
+      const sessionUser = await resolveSessionUser(req);
+      if (!sessionUser) {
+        res.status(401).json({ error: 'Entre na sua conta e conecte o Strava primeiro.' });
         return;
       }
-      const syncResult = await syncAthleteActivities(userId, { perPage: 50, maxPages: 3 });
+      const syncResult = await syncAthleteActivities(sessionUser.id, { perPage: 50, maxPages: 3 });
       res.json(syncResult);
     } catch (err) {
       console.error('Strava manual sync error:', err);
@@ -300,21 +335,17 @@ export function registerStravaRoutes(app: Express): void {
     }
   });
 
-  // Disconnect & revoke token on Strava
+  // Disconnect & revoke token ONLY on Strava (keeps native profile, native session & all runs intact)
   app.post('/api/strava/disconnect', async (req: Request, res: Response) => {
     if (!isAllowedRequestOrigin(req.headers.origin, req)) {
       res.status(403).json({ error: 'Origem não autorizada.' });
       return;
     }
     try {
-      const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-      const userId = await getSessionUserId(sid);
-      if (userId && isDbConfigured()) {
-        await disconnectStravaAccount(userId);
-      } else {
-        await deleteDbSession(sid);
+      const sessionUser = await resolveSessionUser(req);
+      if (sessionUser && isDbConfigured()) {
+        await disconnectStravaAccount(sessionUser.id);
       }
-      res.clearCookie(SESSION_COOKIE_NAME, getCookieOptions(req));
       res.json({ ok: true });
     } catch (err) {
       console.error('Strava disconnect error:', err);

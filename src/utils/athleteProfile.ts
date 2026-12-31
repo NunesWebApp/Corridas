@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { auth, hasFirebasePasswordProvider } from '../lib/firebase';
+import { auth, hasFirebaseGoogleProvider, hasFirebasePasswordProvider } from '../lib/firebase';
 import { isValidCPF, unformatCPF } from './cpf';
 
 export const ATHLETE_META_STORAGE_KEY = 'corridas_de_rua_athlete_meta_v1';
@@ -178,7 +178,13 @@ export function isAthleteProfileComplete(meta: AthleteMeta): boolean {
   const cleanCpf = unformatCPF(meta.cpf || '');
   const cleanEmail = (meta.email || '').trim().toLowerCase();
   const hasValidBirthDate = /^\d{4}-\d{2}-\d{2}$/.test((meta.birthDate || '').trim());
-  const hasPasswordSet = Boolean(meta.hasPassword || hasFirebasePasswordProvider());
+  const hasAuthCredential = Boolean(
+    meta.hasPassword ||
+      hasFirebasePasswordProvider() ||
+      hasFirebaseGoogleProvider() ||
+      meta.authMethod === 'google' ||
+      meta.authMethod === 'strava'
+  );
   const isEmailOk =
     meta.authMethod === 'local'
       ? cleanEmail.length === 0 || ATHLETE_EMAIL_REGEX.test(cleanEmail)
@@ -190,7 +196,7 @@ export function isAthleteProfileComplete(meta: AthleteMeta): boolean {
       hasValidBirthDate &&
       isValidCPF(cleanCpf) &&
       isEmailOk &&
-      hasPasswordSet
+      hasAuthCredential
   );
 }
 
@@ -289,9 +295,8 @@ export async function registerDirectAppAccount(payload: {
   email?: string;
 }): Promise<DirectAuthResult> {
   try {
-    const res = await fetch('/api/auth/direct/register', {
+    const res = await sessionProfileFetch('/api/auth/direct/register', {
       method: 'POST',
-      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'fetch',

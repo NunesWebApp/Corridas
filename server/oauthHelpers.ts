@@ -248,7 +248,9 @@ export function timingSafeEqualStr(a: string, b: string): boolean {
   return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
 }
 
-export async function createOAuthState(): Promise<{ state: string; nonce: string }> {
+export async function createOAuthState(
+  userId?: string | null
+): Promise<{ state: string; nonce: string }> {
   const state = crypto.randomBytes(32).toString('hex');
   const nonce = crypto.randomBytes(32).toString('hex');
   const stateHash = sha256Hex(state);
@@ -257,8 +259,8 @@ export async function createOAuthState(): Promise<{ state: string; nonce: string
 
   await dbQuery('DELETE FROM oauth_states WHERE expires_at <= NOW()');
   await dbQuery(
-    'INSERT INTO oauth_states (state_hash, nonce_hash, expires_at) VALUES ($1, $2, $3)',
-    [stateHash, nonceHash, expiresAt]
+    'INSERT INTO oauth_states (state_hash, nonce_hash, user_id, expires_at) VALUES ($1, $2, $3, $4)',
+    [stateHash, nonceHash, userId || null, expiresAt]
   );
 
   return { state, nonce };
@@ -267,20 +269,23 @@ export async function createOAuthState(): Promise<{ state: string; nonce: string
 export async function consumeOAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined
-): Promise<boolean> {
-  if (!incomingState || !cookieNonce || !isDbConfigured()) return false;
+): Promise<{ valid: boolean; userId: string | null }> {
+  if (!incomingState || !cookieNonce || !isDbConfigured()) {
+    return { valid: false, userId: null };
+  }
   const stateHash = sha256Hex(incomingState);
 
-  const deleted = await dbQuery<{ nonce_hash: string; expired: boolean }>(
+  const deleted = await dbQuery<{ nonce_hash: string; user_id: string | null; expired: boolean }>(
     `DELETE FROM oauth_states
      WHERE state_hash = $1
-     RETURNING nonce_hash, (expires_at <= NOW()) AS expired`,
+     RETURNING nonce_hash, user_id, (expires_at <= NOW()) AS expired`,
     [stateHash]
   );
 
   const row = deleted.rows[0];
-  if (!row || row.expired) return false;
-  return timingSafeEqualStr(row.nonce_hash, sha256Hex(cookieNonce));
+  if (!row || row.expired) return { valid: false, userId: null };
+  const valid = timingSafeEqualStr(row.nonce_hash, sha256Hex(cookieNonce));
+  return { valid, userId: valid ? row.user_id || null : null };
 }
 
 export async function createDbSession(userId: string): Promise<string> {
@@ -315,7 +320,7 @@ export async function deleteDbSession(rawToken: string | undefined): Promise<voi
 export function renderOAuthCallbackHtml(
   success: boolean,
   errorMessage?: string,
-  reasonCode?: 'denied' | 'state' | 'config' | 'db' | 'token'
+  reasonCode?: 'denied' | 'state' | 'config' | 'db' | 'token' | 'auth' | 'conflict'
 ): string {
   const payload = success
     ? { type: 'STRAVA_OAUTH_SUCCESS' }

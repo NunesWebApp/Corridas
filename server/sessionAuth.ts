@@ -90,7 +90,7 @@ export async function resolveSessionUser(req: Request): Promise<AuthenticatedSes
           email: row.email ?? null,
           name: row.name ?? null,
           profilePicture: row.profile_picture ?? null,
-          authSource: row.strava_athlete_id ? 'strava' : 'local',
+          authSource: row.has_password ? 'local' : row.strava_athlete_id ? 'strava' : 'local',
           hasPassword: Boolean(row.has_password),
         };
       }

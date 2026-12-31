@@ -348,6 +348,16 @@ export function registerTelemetryAndSyncRoutes(app: Express): void {
         [installationId, isPwa, platform, appVersion, incrementBy]
       );
 
+      try {
+        await dbQuery(
+          `INSERT INTO app_session_logs (installation_id, platform, is_pwa, session_count)
+           VALUES ($1, $2, $3, $4)`,
+          [installationId, platform, isPwa, incrementBy]
+        );
+      } catch (logErr) {
+        console.warn('Could not insert app_session_logs:', logErr);
+      }
+
       res.json({ ok: true });
     } catch (err) {
       console.error('Telemetry ping failed:', err);
