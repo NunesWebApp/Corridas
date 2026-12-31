@@ -13,6 +13,7 @@ import {
   createOAuthState,
   deleteDbSession,
   getCookieOptions,
+  getExplicitStravaCallbackDomain,
   getSessionUserId,
   getStravaCallbackDomain,
   getStravaRedirectUri,
@@ -41,14 +42,18 @@ function getMissingConfig(): string[] {
 export function registerStravaRoutes(app: Express): void {
   // Status endpoint (never returns tokens)
   app.get('/api/strava/status', async (req: Request, res: Response) => {
+    const redirectUri = getStravaRedirectUri(req);
+    const callbackDomain = getStravaCallbackDomain(req);
+    const customCallbackDomain = getExplicitStravaCallbackDomain();
     const missingConfig = getMissingConfig();
     if (missingConfig.length > 0) {
       res.json({
         configured: false,
         missingConfig,
         connected: false,
-        redirectUri: getStravaRedirectUri(),
-        callbackDomain: getStravaCallbackDomain(),
+        redirectUri,
+        callbackDomain,
+        customCallbackDomain,
       });
       return;
     }
@@ -65,8 +70,9 @@ export function registerStravaRoutes(app: Express): void {
         res.json({
           configured: true,
           connected: false,
-          redirectUri: getStravaRedirectUri(),
-          callbackDomain: getStravaCallbackDomain(),
+          redirectUri,
+          callbackDomain,
+          customCallbackDomain,
         });
         return;
       }
@@ -90,8 +96,9 @@ export function registerStravaRoutes(app: Express): void {
         res.json({
           configured: true,
           connected: false,
-          redirectUri: getStravaRedirectUri(),
-          callbackDomain: getStravaCallbackDomain(),
+          redirectUri,
+          callbackDomain,
+          customCallbackDomain,
         });
         return;
       }
@@ -111,8 +118,9 @@ export function registerStravaRoutes(app: Express): void {
         },
         lastSyncedAt: row.last_synced_at,
         syncedRunsCount: Number(countRes.rows[0]?.count || 0),
-        redirectUri: getStravaRedirectUri(),
-        callbackDomain: getStravaCallbackDomain(),
+        redirectUri,
+        callbackDomain,
+        customCallbackDomain,
       });
     } catch (err) {
       console.error('Error reading Strava status:', err);
@@ -149,7 +157,7 @@ export function registerStravaRoutes(app: Express): void {
       const { state, nonce } = await createOAuthState();
       res.cookie(STATE_COOKIE_NAME, nonce, getCookieOptions(req, 15 * 60 * 1000));
 
-      const url = buildStravaAuthorizeUrl(state);
+      const url = buildStravaAuthorizeUrl(state, getStravaRedirectUri(req));
       if (req.query['mode'] === 'redirect') {
         res.redirect(url);
         return;

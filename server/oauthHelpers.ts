@@ -119,35 +119,85 @@ export function getAppUrl(): string {
   return 'http://localhost:3000';
 }
 
-export function getStravaRedirectUri(): string {
+function formatCallbackUri(parsed: URL): string {
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (!cleanPath || cleanPath === '/') {
+    return `${parsed.origin}/api/strava/callback`;
+  }
+  return `${parsed.origin}${cleanPath}`;
+}
+
+function getRequestHostCandidates(req?: Request): string[] {
+  if (!req) return [];
+  const hosts: string[] = [];
+  for (const headerVal of [req.headers.origin, req.headers.referer]) {
+    if (typeof headerVal === 'string' && headerVal.trim()) {
+      try {
+        hosts.push(new URL(headerVal).hostname.toLowerCase());
+      } catch {
+        // Ignore malformed header
+      }
+    }
+  }
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+$/, '');
+  if (forwardedHost) hosts.push(forwardedHost);
+  const directHost = String(req.headers.host || '')
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+$/, '');
+  if (directHost) hosts.push(directHost);
+  return hosts;
+}
+
+export function getStravaRedirectUri(req?: Request): string {
   const appUrl = getAppUrl();
   const appParsed = parseSanitizedUrl(appUrl);
   const explicitParsed = parseSanitizedUrl(process.env['STRAVA_REDIRECT_URI']);
 
+  const appCallbackUri = `${appUrl}/api/strava/callback`;
+  let explicitCallbackUri: string | null = null;
   if (explicitParsed) {
-    // Ignore stale localhost STRAVA_REDIRECT_URI when running on a public HTTPS host
     const explicitIsLocal = isLocalHostname(explicitParsed.hostname);
     const appIsPublicHttps = Boolean(
       appParsed && appParsed.protocol === 'https:' && !isLocalHostname(appParsed.hostname)
     );
     if (!explicitIsLocal || !appIsPublicHttps) {
-      const cleanPath = explicitParsed.pathname.replace(/\/+$/, '');
-      if (!cleanPath || cleanPath === '/') {
-        return `${explicitParsed.origin}/api/strava/callback`;
-      }
-      return `${explicitParsed.origin}${cleanPath}`;
+      explicitCallbackUri = formatCallbackUri(explicitParsed);
     }
   }
 
-  return `${appUrl}/api/strava/callback`;
+  // Match strictly against server-configured origins (APP_URL or STRAVA_REDIRECT_URI)
+  const requestHosts = getRequestHostCandidates(req);
+  if (requestHosts.length > 0) {
+    const appHostname = appParsed?.hostname.toLowerCase();
+    const explicitHostname = explicitParsed?.hostname.toLowerCase();
+    if (explicitCallbackUri && explicitHostname && requestHosts.includes(explicitHostname)) {
+      return explicitCallbackUri;
+    }
+    if (appHostname && requestHosts.includes(appHostname)) {
+      return appCallbackUri;
+    }
+  }
+
+  return explicitCallbackUri || appCallbackUri;
 }
 
-export function getStravaCallbackDomain(): string {
+export function getStravaCallbackDomain(req?: Request): string {
   try {
-    return new URL(getStravaRedirectUri()).hostname;
+    return new URL(getStravaRedirectUri(req)).hostname;
   } catch {
     return 'localhost';
   }
+}
+
+export function getExplicitStravaCallbackDomain(): string | null {
+  const explicitParsed = parseSanitizedUrl(process.env['STRAVA_REDIRECT_URI']);
+  if (!explicitParsed || isLocalHostname(explicitParsed.hostname)) return null;
+  return explicitParsed.hostname;
 }
 
 export function isAllowedRequestOrigin(

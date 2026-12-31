@@ -111,14 +111,14 @@ function getClientCredentials(): { clientId: string; clientSecret: string } {
   return { clientId, clientSecret };
 }
 
-export function buildStravaAuthorizeUrl(state: string): string {
+export function buildStravaAuthorizeUrl(state: string, redirectUri?: string): string {
   const clientId = stripEnvQuotes(process.env['STRAVA_CLIENT_ID']);
   if (!clientId) {
     throw new Error('STRAVA_CLIENT_ID não configurado no servidor.');
   }
   const params = new URLSearchParams({
     client_id: clientId,
-    redirect_uri: getStravaRedirectUri(),
+    redirect_uri: redirectUri || getStravaRedirectUri(),
     response_type: 'code',
     approval_prompt: 'auto',
     scope: STRAVA_SCOPE,

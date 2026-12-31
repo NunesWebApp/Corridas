@@ -50,6 +50,7 @@ interface StravaStatusResponse {
   syncedRunsCount?: number;
   redirectUri?: string;
   callbackDomain?: string;
+  customCallbackDomain?: string | null;
 }
 
 interface StravaConnectCardProps {
@@ -541,6 +542,8 @@ export default function StravaConnectCard({
           {status?.redirectUri && (() => {
             try {
               const redirectOrigin = new URL(status.redirectUri).origin;
+              const currentHost = window.location.hostname;
+              const customDomain = status.customCallbackDomain;
               if (redirectOrigin !== window.location.origin) {
                 return (
                   <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11px] text-amber-900 space-y-1">
@@ -549,9 +552,22 @@ export default function StravaConnectCard({
                       O servidor está configurado para{' '}
                       <span className="font-mono font-semibold">{status.callbackDomain || redirectOrigin}</span>,
                       mas você abriu o app em{' '}
-                      <span className="font-mono font-semibold">{window.location.hostname}</span>.
-                      Atualize <span className="font-mono">APP_URL</span> / <span className="font-mono">STRAVA_REDIRECT_URI</span> e o campo{' '}
+                      <span className="font-mono font-semibold">{currentHost}</span>.
+                      Abra o app no seu domínio oficial ou ajuste o campo{' '}
                       <strong>Authorization Callback Domain</strong> no Strava para o mesmo domínio.
+                    </p>
+                  </div>
+                );
+              }
+              if (customDomain && customDomain !== currentHost) {
+                return (
+                  <div className="bg-blue-50 border border-blue-200 rounded-xl p-2.5 text-[11px] text-blue-900 space-y-1">
+                    <p className="font-bold">Atenção ao domínio do Strava no Preview</p>
+                    <p className="leading-snug text-blue-800">
+                      O Strava aceita apenas 1 domínio por vez em <strong>Authorization Callback Domain</strong>.
+                      Se lá estiver <span className="font-mono font-semibold">{customDomain}</span>, abra o app em{' '}
+                      <span className="font-mono font-semibold">https://{customDomain}</span> para conectar — ou ajuste
+                      temporariamente no Strava para <span className="font-mono font-semibold">{currentHost}</span> ao testar no preview.
                     </p>
                   </div>
                 );
