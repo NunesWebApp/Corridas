@@ -6,6 +6,7 @@
 import { dbQuery } from './db.ts';
 import { sendPushToUser } from './pushRoutes.ts';
 import { getStravaRedirectUri } from './oauthHelpers.ts';
+import { findDuplicateRun } from './runDeduplication.ts';
 
 export const STRAVA_AUTHORIZE_URL = 'https://www.strava.com/oauth/authorize';
 const STRAVA_TOKEN_URL = 'https://www.strava.com/oauth/token';
@@ -347,7 +348,15 @@ function mapDbRowToDto(row: RunDbRow): SyncedRunDto {
 async function upsertStravaActivity(
   userId: string,
   activity: StravaActivity
-): Promise<{ saved: boolean; isNew: boolean; distanceKm?: number; paceSeconds?: number; name?: string }> {
+): Promise<{
+  saved: boolean;
+  isNew: boolean;
+  duplicate?: boolean;
+  duplicateMessage?: string;
+  distanceKm?: number;
+  paceSeconds?: number;
+  name?: string;
+}> {
   if (!isRunActivity(activity)) return { saved: false, isNew: false };
   const distanceMeters = Number(activity.distance || 0);
   const movingTime = Math.round(Number(activity.moving_time || activity.elapsed_time || 0));
@@ -404,6 +413,114 @@ async function upsertStravaActivity(
       : 'Trail Run'
     : rawName || null;
 
+  // Centralized deduplication: check existing runs & cloud_runs for this user within ±5 min UTC & ±10% distance
+  const existingRunsRes = await dbQuery<{
+    id: string;
+    date: string;
+    start_time: string | null;
+    distance_km: number;
+    time_seconds: number;
+    strava_activity_id: string | null;
+    origin_table: 'runs' | 'cloud_runs';
+  }>(
+    `SELECT id, date, start_time, distance_km, time_seconds, strava_activity_id::text AS strava_activity_id, 'runs'::text AS origin_table
+       FROM runs
+      WHERE user_id = $1
+        AND ABS(date::date - $2::date) <= 1
+     UNION ALL
+     SELECT id, date, start_time, distance AS distance_km, time_seconds, strava_activity_id, 'cloud_runs'::text AS origin_table
+       FROM cloud_runs
+      WHERE user_id = $1
+        AND ABS(date::date - $2::date) <= 1`,
+    [userId, dateInfo.date]
+  );
+
+  const dupCheck = findDuplicateRun(
+    {
+      id: runId,
+      date: dateInfo.date,
+      startTime: dateInfo.startTime || null,
+      distance: distanceKm,
+      timeSeconds: movingTime,
+      stravaActivityId: String(stravaActivityId),
+    },
+    existingRunsRes.rows.map(r => ({
+      id: r.id,
+      date: r.date,
+      startTime: r.start_time,
+      distance: Number(r.distance_km),
+      timeSeconds: Number(r.time_seconds),
+      stravaActivityId: r.strava_activity_id,
+      originTable: r.origin_table,
+    }))
+  );
+
+  if (dupCheck.isDuplicate && dupCheck.existingRun) {
+    const matched = dupCheck.existingRun as { id: string; originTable: 'runs' | 'cloud_runs' };
+    if (matched.originTable === 'cloud_runs') {
+      // Enrich missing telemetry metadata on existing cloud_runs record without inserting a duplicate
+      await dbQuery(
+        `UPDATE cloud_runs
+            SET elevation_gain = COALESCE(elevation_gain, $1),
+                avg_hr = COALESCE(avg_hr, $2),
+                max_hr = COALESCE(max_hr, $3),
+                avg_cadence = COALESCE(avg_cadence, $4),
+                avg_watts = COALESCE(avg_watts, $5),
+                summary_polyline = COALESCE(summary_polyline, $6),
+                strava_url = COALESCE(strava_url, $7),
+                strava_activity_id = COALESCE(strava_activity_id, $8),
+                notes = COALESCE(NULLIF(notes, ''), $9),
+                updated_at = NOW()
+          WHERE user_id = $10 AND id = $11`,
+        [
+          elevationGain,
+          avgHr,
+          maxHr,
+          avgCadence,
+          avgWatts,
+          summaryPolyline,
+          stravaUrl,
+          String(stravaActivityId),
+          notes,
+          userId,
+          matched.id,
+        ]
+      );
+      return {
+        saved: false,
+        isNew: false,
+        duplicate: true,
+        duplicateMessage: dupCheck.message,
+        distanceKm,
+        paceSeconds,
+        name: notes || undefined,
+      };
+    }
+
+    // Duplicate matched an existing `runs` record with a different ID: enrich missing metadata in-place
+    await dbQuery(
+      `UPDATE runs
+          SET elevation_gain = COALESCE(elevation_gain, $1),
+              avg_hr = COALESCE(avg_hr, $2),
+              max_hr = COALESCE(max_hr, $3),
+              avg_cadence = COALESCE(avg_cadence, $4),
+              avg_watts = COALESCE(avg_watts, $5),
+              summary_polyline = COALESCE(summary_polyline, $6),
+              notes = COALESCE(NULLIF(notes, ''), $7)
+        WHERE user_id = $8 AND id = $9`,
+      [elevationGain, avgHr, maxHr, avgCadence, avgWatts, summaryPolyline, notes, userId, matched.id]
+    );
+    return {
+      saved: false,
+      isNew: false,
+      duplicate: true,
+      duplicateMessage: dupCheck.message,
+      distanceKm,
+      paceSeconds,
+      name: notes || undefined,
+    };
+  }
+
   const upsertRes = await dbQuery<{ is_new: boolean }>(
     `INSERT INTO runs (
        id, user_id, strava_activity_id, date, start_time, distance_km, time_seconds,
@@ -421,13 +538,13 @@ async function upsertStravaActivity(
        time_seconds = EXCLUDED.time_seconds,
        pace_seconds = EXCLUDED.pace_seconds,
        type = EXCLUDED.type,
-       notes = EXCLUDED.notes,
-       elevation_gain = EXCLUDED.elevation_gain,
-       avg_hr = EXCLUDED.avg_hr,
-       max_hr = EXCLUDED.max_hr,
-       avg_cadence = EXCLUDED.avg_cadence,
-       avg_watts = EXCLUDED.avg_watts,
-       summary_polyline = EXCLUDED.summary_polyline,
+       notes = COALESCE(runs.notes, EXCLUDED.notes),
+       elevation_gain = COALESCE(EXCLUDED.elevation_gain, runs.elevation_gain),
+       avg_hr = COALESCE(EXCLUDED.avg_hr, runs.avg_hr),
+       max_hr = COALESCE(EXCLUDED.max_hr, runs.max_hr),
+       avg_cadence = COALESCE(EXCLUDED.avg_cadence, runs.avg_cadence),
+       avg_watts = COALESCE(EXCLUDED.avg_watts, runs.avg_watts),
+       summary_polyline = COALESCE(EXCLUDED.summary_polyline, runs.summary_polyline),
        strava_url = EXCLUDED.strava_url
      RETURNING (xmax = 0) AS is_new`,
     [
@@ -476,13 +593,14 @@ export async function getUserSyncedRuns(userId: string): Promise<SyncedRunDto[]>
 export async function syncAthleteActivities(
   userId: string,
   options?: { perPage?: number; maxPages?: number }
-): Promise<{ syncedCount: number; runs: SyncedRunDto[]; lastSyncedAt: string }> {
+): Promise<{ syncedCount: number; duplicateMessages: string[]; runs: SyncedRunDto[]; lastSyncedAt: string }> {
   const accessToken = await getValidAccessToken(userId);
   const perPage = Math.min(100, Math.max(10, options?.perPage ?? 50));
   const maxPages = Math.min(10, Math.max(1, options?.maxPages ?? 3));
 
   let syncedCount = 0;
   let newCount = 0;
+  const duplicateMessages: string[] = [];
   for (let page = 1; page <= maxPages; page++) {
     const url = `${STRAVA_API_BASE}/athlete/activities?per_page=${perPage}&page=${page}`;
     const resp = await fetch(url, {
@@ -498,6 +616,9 @@ export async function syncAthleteActivities(
       const outcome = await upsertStravaActivity(userId, act);
       if (outcome.saved) syncedCount++;
       if (outcome.isNew) newCount++;
+      if (outcome.duplicate && outcome.duplicateMessage) {
+        duplicateMessages.push(outcome.duplicateMessage);
+      }
     }
     if (activities.length < perPage) break;
   }
@@ -522,7 +643,7 @@ export async function syncAthleteActivities(
   }
 
   const runs = await getUserSyncedRuns(userId);
-  return { syncedCount, runs, lastSyncedAt: syncTimestamp };
+  return { syncedCount, duplicateMessages, runs, lastSyncedAt: syncTimestamp };
 }
 
 export async function handleStravaWebhookActivityEvent(

@@ -52,6 +52,7 @@ import {
   loginDirectAppAccount,
   logoutDirectAppAccount,
   registerDirectAppAccount,
+  requestNativeForgotPassword,
   saveRemoteAthleteProfile,
   type AthleteAuthMethod,
   type AthleteMeta,
@@ -71,6 +72,7 @@ interface AthleteProfileModalProps {
   weeklyGoal: number;
   onSaveMeta: (meta: AthleteMeta) => void;
   onSaveAvatar: (avatarUrl: string | null) => Promise<void>;
+  onRequirePasswordReset?: () => void;
   onClose: () => void;
 }
 
@@ -96,6 +98,7 @@ export default function AthleteProfileModal({
   weeklyGoal,
   onSaveMeta,
   onSaveAvatar,
+  onRequirePasswordReset,
   onClose,
 }: AthleteProfileModalProps) {
   const { t, i18n } = useTranslation();
@@ -627,6 +630,11 @@ export default function AthleteProfileModal({
         setEmail(merged.email || '');
         setLoginPassword('');
         onSaveMeta(merged);
+        if (result.requirePasswordReset) {
+          onRequirePasswordReset?.();
+          onClose();
+          return;
+        }
         setAuthMode('direct');
         setFeedback(t('profile.loginSuccess'));
       } finally {
@@ -647,6 +655,49 @@ export default function AthleteProfileModal({
 
     setLoggingIn(true);
     try {
+      // Try native server login first (handles temporary recovery passwords & native accounts)
+      const nativeResult = await loginDirectAppAccount({
+        email: targetEmail,
+        password: loginPassword,
+      });
+
+      if (nativeResult.ok) {
+        setHasExistingPassword(true);
+        setCloudSession({ checked: true, authenticated: true, provider: 'local' });
+        const merged: AthleteMeta = {
+          name: (nativeResult.profile.name || name || '').slice(0, 30),
+          fullName: (nativeResult.profile.fullName || fullName || '').slice(0, 80),
+          birthDate: nativeResult.profile.birthDate || birthDate || '',
+          cpf: nativeResult.profile.cpf || cleanCpfDigits || '',
+          email: nativeResult.profile.email || targetEmail,
+          hasPassword: true,
+          authMethod: 'local',
+          showOnShareCard,
+        };
+        setName(merged.name);
+        setFullName(merged.fullName || '');
+        setBirthDate(merged.birthDate || '');
+        setCpf(formatCPF(merged.cpf || ''));
+        setEmail(merged.email || '');
+        setLoginPassword('');
+        onSaveMeta(merged);
+        if (nativeResult.requirePasswordReset) {
+          onRequirePasswordReset?.();
+          onClose();
+          return;
+        }
+        setAuthMode('profile');
+        setFeedback(t('profile.loginSuccess'));
+        return;
+      }
+
+      // If temporary recovery password expired, stop immediately and display the clear expiration notice
+      if (nativeResult.code === 'TEMP_PASSWORD_EXPIRED') {
+        setError(nativeResult.error);
+        return;
+      }
+
+      // Fall back to Firebase email/password login
       await signInWithEmailPassword(targetEmail, loginPassword);
       setHasExistingPassword(true);
       setCloudSession({ checked: true, authenticated: true, provider: 'firebase' });
@@ -703,23 +754,20 @@ export default function AthleteProfileModal({
 
     setSendingReset(true);
     try {
-      await requestPasswordReset(targetEmail);
-      setResetFeedback(t('profile.resetSentSuccess'));
-    } catch (err) {
-      const code = getFirebaseErrorCode(err);
-      if (code === 'auth/user-not-found') {
-        setResetError(t('profile.resetErrNotFound'));
-      } else if (code === 'auth/invalid-email') {
-        setResetError(t('profile.resetErrInvalidEmail'));
-      } else if (code === 'auth/too-many-requests') {
-        setResetError(t('profile.resetErrTooMany'));
-      } else if (code === 'auth/network-request-failed') {
-        setResetError(t('profile.resetErrNetwork'));
-      } else if (code === 'auth/operation-not-allowed') {
-        setResetError(t('profile.errAuthProviderDisabled'));
-      } else {
-        setResetError(t('profile.resetErrGeneric'));
+      const nativeRes = await requestNativeForgotPassword(targetEmail);
+      // Also trigger Firebase reset silently for Firebase-only accounts if applicable
+      void requestPasswordReset(targetEmail).catch(() => {});
+
+      if (!nativeRes.ok) {
+        setResetError(nativeRes.error || t('profile.resetErrGeneric'));
+        return;
       }
+      setResetFeedback(
+        nativeRes.message ||
+          'Se o e-mail informado estiver cadastrado, enviamos uma senha temporária válida por 20 minutos.'
+      );
+    } catch {
+      setResetError(t('profile.resetErrGeneric'));
     } finally {
       setSendingReset(false);
     }

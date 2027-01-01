@@ -128,6 +128,8 @@ import LiveTrackerModal from './components/LiveTrackerModal';
 import ArchivedPlansSection from './components/ArchivedPlansSection';
 import SplashScreen from './components/SplashScreen';
 import NewYearCelebration from './components/NewYearCelebration';
+import ForcePasswordResetModal from './components/ForcePasswordResetModal';
+import WorkoutFocusPlanModal, { type WorkoutFocusPlan } from './components/WorkoutFocusPlanModal';
 import { initAudioUnlock, playSound } from './utils/audio';
 import type { PaceZone } from './utils/runZones';
 import {
@@ -222,7 +224,7 @@ export interface Run {
   stravaActivityId?: string;
   stravaUrl?: string;
   summaryPolyline?: string;
-  source?: 'manual' | 'strava_file' | 'strava_api' | 'gps_live';
+  source?: 'manual' | 'strava_file' | 'strava_api' | 'gps_live' | 'fit' | 'gpx' | 'tcx' | 'csv';
   synced?: boolean;
 }
 
@@ -1272,6 +1274,71 @@ export default function App() {
 
   const [isCloudSessionActive, setIsCloudSessionActive] = useState(false);
   const [cloudSessionChecked, setCloudSessionChecked] = useState(false);
+  const [requirePasswordReset, setRequirePasswordReset] = useState(false);
+  const [workoutFocusState, setWorkoutFocusState] = useState<{
+    open: boolean;
+    loading: boolean;
+    error: string | null;
+    focusMode: 'trail' | 'run';
+    targetRun: Run | null;
+    plan: WorkoutFocusPlan | null;
+  }>({
+    open: false,
+    loading: false,
+    error: null,
+    focusMode: 'run',
+    targetRun: null,
+    plan: null,
+  });
+
+  const handleGenerateWorkoutPlan = async (run: Run, focusMode: 'trail' | 'run') => {
+    setWorkoutFocusState({
+      open: true,
+      loading: true,
+      error: null,
+      focusMode,
+      targetRun: run,
+      plan: null,
+    });
+    try {
+      const resp = await fetch('/api/generate-workout-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          run,
+          focusMode,
+          runs: runsRef.current,
+          profile: userProfile,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Não foi possível gerar a instrução para este treino.');
+      }
+      setWorkoutFocusState(prev => ({
+        ...prev,
+        loading: false,
+        plan: data as WorkoutFocusPlan,
+      }));
+    } catch (err) {
+      setWorkoutFocusState(prev => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : 'Erro ao conectar com o treinador IA.',
+      }));
+    }
+  };
+
+  const handleQuickToggleRunCategory = (runId: string) => {
+    const nextRuns: Run[] = runsRef.current.map(r => {
+      if (r.id !== runId) return r;
+      const nextType: Run['type'] = r.type === 'Trail' ? 'Treino' : 'Trail';
+      return { ...r, type: nextType, synced: false };
+    });
+    runsRef.current = nextRuns;
+    setRuns(nextRuns);
+    void syncPendingRuns();
+  };
 
   const handleSaveAthleteMeta = (next: AthleteMeta) => {
     setAthleteMeta(next);
@@ -1279,6 +1346,9 @@ export default function App() {
     void checkRemoteProfileSession().then((status) => {
       setIsCloudSessionActive(status.authenticated);
       setCloudSessionChecked(true);
+      if (status.requirePasswordReset) {
+        setRequirePasswordReset(true);
+      }
     });
   };
 
@@ -1293,6 +1363,7 @@ export default function App() {
       if (!active) return;
       setIsCloudSessionActive(sessionStatus.authenticated);
       setCloudSessionChecked(true);
+      setRequirePasswordReset(Boolean(sessionStatus.requirePasswordReset));
       if (!remote) return;
       setAthleteMeta((prev) => {
         const merged: AthleteMeta = {
@@ -1617,28 +1688,28 @@ export default function App() {
           hasGarmin = true;
           const buffer = await file.arrayBuffer();
           const result = await parseGarminFit(buffer, file.name);
-          importedCandidates.push(...result.runs);
+          importedCandidates.push(...result.runs.map(r => ({ ...r, source: 'fit' as const })));
           skippedNonRun += result.skippedNonRun;
           skippedInvalid += result.skippedInvalid;
         } else if (lowerName.endsWith('.tcx')) {
           hasGarmin = true;
           const content = await file.text();
           const result = parseGarminTcx(content, file.name);
-          importedCandidates.push(...result.runs);
+          importedCandidates.push(...result.runs.map(r => ({ ...r, source: 'tcx' as const })));
           skippedNonRun += result.skippedNonRun;
           skippedInvalid += result.skippedInvalid;
         } else if (lowerName.endsWith('.gpx')) {
           hasStrava = true;
           const content = await file.text();
           const result = parseStravaGpx(content, file.name);
-          importedCandidates.push(...result.runs);
+          importedCandidates.push(...result.runs.map(r => ({ ...r, source: 'gpx' as const })));
           skippedNonRun += result.skippedNonRun;
           skippedInvalid += result.skippedInvalid;
         } else if (lowerName.endsWith('.csv')) {
           hasStrava = true;
           const content = await file.text();
           const result = parseStravaCsv(content);
-          importedCandidates.push(...result.runs);
+          importedCandidates.push(...result.runs.map(r => ({ ...r, source: 'csv' as const })));
           skippedNonRun += result.skippedNonRun;
           skippedInvalid += result.skippedInvalid;
         } else {
@@ -1658,40 +1729,92 @@ export default function App() {
         return;
       }
 
-      const existingIds = new Set(runs.map((r) => r.id));
-      const isDuplicateRun = (candidate: Run, list: Run[]) => {
-        if (existingIds.has(candidate.id)) return true;
-        return list.some(
-          (r) =>
-            r.date === candidate.date &&
-            Math.abs(r.distance - candidate.distance) <= 0.05 &&
-            Math.abs(r.timeSeconds - candidate.timeSeconds) <= 15
-        );
-      };
-
+      const nextRuns = [...runs];
+      const existingIds = new Set(nextRuns.map((r) => r.id));
       const uniqueNew: Run[] = [];
       let duplicates = 0;
-      for (const cand of importedCandidates) {
-        if (isDuplicateRun(cand, runs) || isDuplicateRun(cand, uniqueNew)) {
-          duplicates++;
-        } else {
-          existingIds.add(cand.id);
-          uniqueNew.push(cand);
+      let enrichedCount = 0;
+      let firstDuplicateLabel = '';
+
+      const findMatchingDuplicateIndex = (candidate: Run, list: Run[]): number => {
+        for (let i = 0; i < list.length; i++) {
+          const r = list[i];
+          if (r.id === candidate.id) return i;
+          if (isDuplicateRunUtcTolerance(r, candidate)) return i;
         }
+        return -1;
+      };
+
+      for (const cand of importedCandidates) {
+        const dupInExistingIdx = findMatchingDuplicateIndex(cand, nextRuns);
+        if (dupInExistingIdx !== -1) {
+          duplicates++;
+          const existing = nextRuns[dupInExistingIdx];
+          if (!firstDuplicateLabel) {
+            const [y, m, d] = existing.date.split('-');
+            firstDuplicateLabel = `${d}/${m}/${y}${existing.startTime ? ` às ${existing.startTime}` : ''}`;
+          }
+          // Enrich missing telemetry fields on the existing run without duplicating volume
+          const enriched: Run = {
+            ...existing,
+            elevationGain: existing.elevationGain ?? cand.elevationGain,
+            avgHr: existing.avgHr ?? cand.avgHr,
+            maxHr: existing.maxHr ?? cand.maxHr,
+            avgCadence: existing.avgCadence ?? cand.avgCadence,
+            maxCadence: existing.maxCadence ?? cand.maxCadence,
+            avgWatts: existing.avgWatts ?? cand.avgWatts,
+            summaryPolyline: existing.summaryPolyline ?? cand.summaryPolyline,
+            laps: existing.laps?.length ? existing.laps : cand.laps,
+            warmup: existing.warmup ?? cand.warmup,
+            cooldown: existing.cooldown ?? cand.cooldown,
+            notes: existing.notes || cand.notes,
+            synced: false,
+          };
+          const wasEnriched =
+            enriched.elevationGain !== existing.elevationGain ||
+            enriched.avgHr !== existing.avgHr ||
+            enriched.maxHr !== existing.maxHr ||
+            enriched.avgCadence !== existing.avgCadence ||
+            enriched.avgWatts !== existing.avgWatts ||
+            enriched.summaryPolyline !== existing.summaryPolyline ||
+            enriched.notes !== existing.notes;
+          if (wasEnriched) {
+            nextRuns[dupInExistingIdx] = enriched;
+            enrichedCount++;
+          }
+          continue;
+        }
+        if (existingIds.has(cand.id) || findMatchingDuplicateIndex(cand, uniqueNew) !== -1) {
+          duplicates++;
+          continue;
+        }
+        existingIds.add(cand.id);
+        uniqueNew.push(cand);
       }
 
-      if (uniqueNew.length > 0) {
+      if (uniqueNew.length > 0 || enrichedCount > 0) {
         const unsyncedNew = uniqueNew.map(r => ({ ...r, synced: false }));
-        const merged = [...runs, ...unsyncedNew].sort((a, b) => b.date.localeCompare(a.date));
+        const merged = [...nextRuns, ...unsyncedNew].sort((a, b) => b.date.localeCompare(a.date));
         runsRef.current = merged;
         setRuns(merged);
         void syncPendingRuns();
-        checkGoalCelebration(runs, merged, weeklyGoal, weeklyGoal, monthlyGoal, monthlyGoal);
-        trackEvent('strava_imported', { count: uniqueNew.length });
+        if (uniqueNew.length > 0) {
+          checkGoalCelebration(runs, merged, weeklyGoal, weeklyGoal, monthlyGoal, monthlyGoal);
+          trackEvent('strava_imported', { count: uniqueNew.length });
+        }
       }
 
       const extras: string[] = [];
-      if (duplicates > 0) extras.push(`${duplicates} já existia${duplicates === 1 ? '' : 'm'}`);
+      if (duplicates > 0) {
+        extras.push(
+          duplicates === 1 && firstDuplicateLabel
+            ? `Treino já cadastrado em ${firstDuplicateLabel}`
+            : `${duplicates} já existiam`
+        );
+      }
+      if (enrichedCount > 0) {
+        extras.push(`${enrichedCount} enriquecido${enrichedCount === 1 ? '' : 's'} com metadados`);
+      }
       if (skippedNonRun > 0) extras.push(`${skippedNonRun} não-corrida ignorada${skippedNonRun === 1 ? '' : 's'}`);
       if (skippedInvalid > 0) extras.push(`${skippedInvalid} inválida${skippedInvalid === 1 ? '' : 's'}`);
 
@@ -1705,7 +1828,10 @@ export default function App() {
       if (uniqueNew.length === 0) {
         setStravaFeedback({
           type: 'success',
-          text: `Nenhuma corrida nova: todas já estavam no seu diário${extras.length ? ` (${extras.join(' · ')})` : ''}.`,
+          text:
+            duplicates === 1 && firstDuplicateLabel
+              ? `Treino já cadastrado em ${firstDuplicateLabel}${enrichedCount > 0 ? ' (metadados faltantes atualizados sem duplicar volume).' : '.'}`
+              : `Nenhuma corrida nova: todas já estavam no seu diário${extras.length ? ` (${extras.join(' · ')})` : ''}.`,
         });
       } else {
         setStravaFeedback({
@@ -1722,28 +1848,48 @@ export default function App() {
     }
   };
 
-  const parseStartTimeMinutes = (hhmm?: string): number | null => {
-    if (!hhmm || !/^\d{2}:\d{2}$/.test(hhmm)) return null;
-    const [h, m] = hhmm.split(':').map(Number);
-    if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
-    return h * 60 + m;
+  const toRunStartUtcMs = (dateStr: string, startTime?: string): { utcMs: number | null; hasTime: boolean } => {
+    const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateStr || '').trim());
+    if (!dm) return { utcMs: null, hasTime: false };
+    const tm = /^(\d{2}):(\d{2})/.exec((startTime || '').trim());
+    if (tm) {
+      return {
+        utcMs: Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), Number(tm[1]), Number(tm[2]), 0),
+        hasTime: true,
+      };
+    }
+    return {
+      utcMs: Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), 0, 0, 0),
+      hasTime: false,
+    };
+  };
+
+  const isDuplicateRunUtcTolerance = (
+    a: { date: string; startTime?: string; distance: number; timeSeconds: number },
+    b: { date: string; startTime?: string; distance: number; timeSeconds: number }
+  ): boolean => {
+    const maxDist = Math.max(a.distance, b.distance);
+    if (maxDist <= 0 || Math.abs(a.distance - b.distance) / maxDist > 0.1) return false;
+
+    const utcA = toRunStartUtcMs(a.date, a.startTime);
+    const utcB = toRunStartUtcMs(b.date, b.startTime);
+    if (utcA.utcMs === null || utcB.utcMs === null) return false;
+
+    // Primary rule: ±5 minutes (300,000 ms) UTC + ±10% distance tolerance
+    if (utcA.hasTime && utcB.hasTime) {
+      return Math.abs(utcA.utcMs - utcB.utcMs) <= 300_000;
+    }
+
+    // Fallback when startTime is missing: same date + ±10% distance + ±5% duration
+    if (a.date === b.date) {
+      const maxTime = Math.max(a.timeSeconds, b.timeSeconds);
+      return maxTime > 0 && Math.abs(a.timeSeconds - b.timeSeconds) / maxTime <= 0.05;
+    }
+    return false;
   };
 
   const isSameRunByDayAndTime = (local: Run, strava: SyncedStravaRun): boolean => {
-    if (local.date !== strava.date) return false;
-    const localMin = parseStartTimeMinutes(local.startTime);
-    const stravaMin = parseStartTimeMinutes(strava.startTime);
-
-    // If both have start times, treat runs more than 10 min apart as different sessions (keep both)
-    if (localMin !== null && stravaMin !== null) {
-      return Math.abs(localMin - stravaMin) <= 10;
-    }
-
-    // If either run lacks a start time, only match if distance and duration are very close
-    return (
-      Math.abs(local.distance - strava.distance) <= 0.15 &&
-      Math.abs(local.timeSeconds - strava.timeSeconds) <= 90
-    );
+    return isDuplicateRunUtcTolerance(local, strava);
   };
 
   const handleStravaApiRunsMerged = (syncedRuns: SyncedStravaRun[]): { added: number; updated: number } => {
@@ -2211,7 +2357,16 @@ export default function App() {
             ...(typeof r?.stravaActivityId === 'string' && /^\d+$/.test(r.stravaActivityId) ? { stravaActivityId: r.stravaActivityId } : {}),
             ...(isSafeStravaUrl(r?.stravaUrl) ? { stravaUrl: r.stravaUrl } : {}),
             ...(typeof r?.summaryPolyline === 'string' && r.summaryPolyline ? { summaryPolyline: r.summaryPolyline } : {}),
-            ...(r?.source === 'manual' || r?.source === 'strava_file' || r?.source === 'strava_api' || r?.source === 'gps_live' ? { source: r.source } : {}),
+            ...(r?.source === 'manual' ||
+            r?.source === 'strava_file' ||
+            r?.source === 'strava_api' ||
+            r?.source === 'gps_live' ||
+            r?.source === 'fit' ||
+            r?.source === 'gpx' ||
+            r?.source === 'tcx' ||
+            r?.source === 'csv'
+              ? { source: r.source }
+              : {}),
           });
         }
 
@@ -4365,6 +4520,7 @@ export default function App() {
                 <RunCalendarFilter
                   runs={filteredRuns}
                   onSelectRun={setSplitsRun}
+                  onGenerateWorkoutPlan={(run, mode) => void handleGenerateWorkoutPlan(run, mode)}
                   renderRunList={visibleRuns => (
                     <div className="space-y-3">
                       {visibleRuns.map(run => {
@@ -4419,6 +4575,18 @@ export default function App() {
                                   {run.type === 'Trail' && <Mountain className="w-2.5 h-2.5" />}
                                   {run.type}
                                 </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickToggleRunCategory(run.id)}
+                                  className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full border transition-colors cursor-pointer ${
+                                    run.type === 'Trail'
+                                      ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-300'
+                                  }`}
+                                  title={run.type === 'Trail' ? 'Alterar categoria para Run (Asfalto)' : 'Alterar categoria para Trail (Trilha/Montanha)'}
+                                >
+                                  {run.type === 'Trail' ? '⛰️ Trail ⇄ Run' : '🏃 Run ⇄ Trail'}
+                                </button>
                                 {(run.type === 'Trail' || (run.elevationGain !== undefined && run.elevationGain >= 40)) &&
                                   run.elevationGain !== undefined &&
                                   run.elevationGain > 0 && (
@@ -4648,12 +4816,17 @@ export default function App() {
                                   Eq. {(run.distance + run.elevationGain / 100).toFixed(1).replace('.', ',')} km
                                 </span>
                               )}
+                            {run.source === 'strava_api' && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#FC4C02]/10 border border-[#FC4C02]/25 text-[9.5px] font-black uppercase tracking-wide text-[#FC4C02]">
+                                Powered by STRAVA
+                              </span>
+                            )}
                             {isSafeStravaUrl(run.stravaUrl) && (
                               <a
                                 href={run.stravaUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center space-x-1 text-[11px] font-bold underline text-[#FC5200] hover:opacity-80"
+                                className="inline-flex items-center space-x-1 text-[11px] font-bold underline text-[#FC4C02] hover:opacity-80"
                               >
                                 <ExternalLink className="w-3 h-3" />
                                 <span>{t('history.viewOnStrava')}</span>
@@ -4665,6 +4838,27 @@ export default function App() {
                               "{run.notes}"
                             </div>
                           )}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleGenerateWorkoutPlan(run, 'trail')}
+                            className="py-1.5 px-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 text-[10.5px] font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer truncate"
+                            title="Gerar Planilha/Instrução Trail para este treino"
+                          >
+                            <span>⛰️</span>
+                            <span className="truncate">Instrução Trail</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleGenerateWorkoutPlan(run, 'run')}
+                            className="py-1.5 px-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-[10.5px] font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer truncate"
+                            title="Gerar Planilha/Instrução Run para este treino"
+                          >
+                            <span>🏃</span>
+                            <span className="truncate">Instrução Run</span>
+                          </button>
                         </div>
                       </div>
                     );
@@ -4820,6 +5014,7 @@ export default function App() {
             unlockedBadges={unlockedBadges}
             onSelectRun={setSplitsRun}
             onShareRun={setSocialShareRun}
+            onGenerateWorkoutPlan={(run, mode) => void handleGenerateWorkoutPlan(run, mode)}
             onOpenBadges={() => setIsBadgesModalOpen(true)}
             onOpenProfile={() => setIsProfileModalOpen(true)}
             onOpenAddRun={() => openAddModal()}
@@ -6178,12 +6373,39 @@ export default function App() {
                 </>
               )}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Tipo de Treino</label>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-slate-600">Tipo de Treino</label>
+                  <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (formType === 'Trail') setFormType('Treino');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                        formType !== 'Trail'
+                          ? 'bg-blue-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      🏃 Run
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormType('Trail')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                        formType === 'Trail'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      ⛰️ Trail
+                    </button>
+                  </div>
+                </div>
                 <div className="grid grid-cols-3 gap-2">
                   {WORKOUT_TYPES.map(t => {
                     const active = formType === t;
-                    const badge = TYPE_COLORS[t];
                     return (
                       <button
                         key={t}
@@ -6191,7 +6413,9 @@ export default function App() {
                         onClick={() => setFormType(t)}
                         className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all ${
                           active
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                            ? t === 'Trail'
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                              : 'bg-blue-600 text-white border-blue-600 shadow-sm'
                             : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
@@ -6639,7 +6863,21 @@ export default function App() {
         }}
         onShare={r => setSocialShareRun(r)}
         onEdit={r => openEditModal(r)}
+        onGenerateWorkoutPlan={(run, mode) => void handleGenerateWorkoutPlan(run, mode)}
         onClose={() => setSplitsRun(null)}
+      />
+      <WorkoutFocusPlanModal
+        isOpen={workoutFocusState.open}
+        loading={workoutFocusState.loading}
+        error={workoutFocusState.error}
+        focusMode={workoutFocusState.focusMode}
+        plan={workoutFocusState.plan}
+        onClose={() => setWorkoutFocusState(prev => ({ ...prev, open: false }))}
+        onRetry={
+          workoutFocusState.targetRun
+            ? () => void handleGenerateWorkoutPlan(workoutFocusState.targetRun!, workoutFocusState.focusMode)
+            : undefined
+        }
       />
       {isRacePredictorOpen && (
         <RacePredictorModal
@@ -6702,6 +6940,7 @@ export default function App() {
           weeklyGoal={weeklyGoal}
           onSaveMeta={handleSaveAthleteMeta}
           onSaveAvatar={handleSaveAthleteAvatar}
+          onRequirePasswordReset={() => setRequirePasswordReset(true)}
           onClose={() => setIsProfileModalOpen(false)}
         />
       )}
@@ -6715,6 +6954,17 @@ export default function App() {
           onClose={() => setIsLiveTrackerOpen(false)}
         />
       )}
+      <ForcePasswordResetModal
+        isOpen={requirePasswordReset}
+        onSuccess={() => {
+          setRequirePasswordReset(false);
+          setToast({
+            title: 'Senha atualizada!',
+            message: 'Sua nova senha foi salva com segurança.',
+            icon: 'trophy',
+          });
+        }}
+      />
       <GoalCelebration celebration={celebration} onClose={() => setCelebration(null)} />
       <MotivationToast toast={toast} onClose={() => setToast(null)} />
       <NewYearCelebration

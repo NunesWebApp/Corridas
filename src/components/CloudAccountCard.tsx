@@ -34,7 +34,7 @@ export interface CloudSyncedRun {
   stravaActivityId?: string | null;
   stravaUrl?: string | null;
   summaryPolyline?: string | null;
-  source?: 'manual' | 'strava_file' | 'strava_api' | 'gps_live' | null;
+  source?: 'manual' | 'strava_file' | 'strava_api' | 'gps_live' | 'fit' | 'gpx' | 'tcx' | 'csv' | null;
 }
 
 interface CloudAccountCardProps {

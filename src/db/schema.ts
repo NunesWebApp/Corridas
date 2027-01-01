@@ -32,6 +32,8 @@ export const users = pgTable(
     name: text('name'), // Nome de exibição público para o Feed
     profilePicture: text('profile_picture'),
     passwordHash: text('password_hash'), // Hash scrypt para cadastro direto no app (nunca exposto)
+    mustChangePassword: boolean('must_change_password').default(false).notNull(),
+    tempPasswordExpiresAt: timestamp('temp_password_expires_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [uniqueIndex('users_cpf_unique').on(table.cpf)]

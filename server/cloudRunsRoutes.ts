@@ -12,105 +12,15 @@ import {
   upsertCloudRunsForUser,
   type CloudRunPayload,
 } from '../src/db/users.ts';
+import { dbQuery } from './db.ts';
+import {
+  findDuplicateRun,
+  RUN_ID_RE,
+  sanitizeRunRecord,
+  type DeduplicationCandidate,
+} from './runDeduplication.ts';
 
-const RUN_ID_RE = /^[a-zA-Z0-9_.:-]{1,100}$/;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const START_TIME_RE = /^\d{2}:\d{2}$/;
-const ALLOWED_TYPES = new Set(['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova', 'Trail']);
-const ALLOWED_WEATHER = new Set(['Sol', 'Chuva', 'Vento']);
-const ALLOWED_SOURCES = new Set(['manual', 'strava_file', 'strava_api', 'gps_live']);
-const STRAVA_URL_RE = /^https:\/\/www\.strava\.com\/activities\/\d+$/;
 const MAX_BATCH = 500;
-
-function sanitizeRunPayload(raw: unknown): CloudRunPayload | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
-
-  const id = typeof r['id'] === 'string' ? r['id'].trim() : '';
-  const date = typeof r['date'] === 'string' ? r['date'].trim() : '';
-  const distance = Number(r['distance']);
-  const timeSeconds = Number(r['timeSeconds']);
-  const paceSeconds = Number(r['paceSeconds']);
-
-  if (!RUN_ID_RE.test(id) || !DATE_RE.test(date)) return null;
-  if (!Number.isFinite(distance) || distance <= 0 || distance > 500) return null;
-  if (!Number.isFinite(timeSeconds) || timeSeconds <= 0 || timeSeconds > 604800) return null;
-
-  const safePace =
-    Number.isFinite(paceSeconds) && paceSeconds > 0 && paceSeconds < 7200
-      ? paceSeconds
-      : timeSeconds / distance;
-
-  const rawType = typeof r['type'] === 'string' ? r['type'] : 'Treino';
-  const type = ALLOWED_TYPES.has(rawType) ? rawType : 'Treino';
-
-  const startTimeRaw = typeof r['startTime'] === 'string' ? r['startTime'].trim() : '';
-  const startTime = START_TIME_RE.test(startTimeRaw) ? startTimeRaw : null;
-
-  const notes =
-    typeof r['notes'] === 'string' && r['notes'].trim() ? r['notes'].trim().slice(0, 1000) : null;
-
-  const numOrNull = (val: unknown, min: number, max: number, roundInt = false): number | null => {
-    if (val === null || val === undefined || val === '') return null;
-    const n = Number(val);
-    if (!Number.isFinite(n) || n < min || n > max) return null;
-    return roundInt ? Math.round(n) : n;
-  };
-
-  const weatherRaw = typeof r['weather'] === 'string' ? r['weather'] : '';
-  const weather = ALLOWED_WEATHER.has(weatherRaw) ? weatherRaw : null;
-
-  const sourceRaw = typeof r['source'] === 'string' ? r['source'] : '';
-  const source = ALLOWED_SOURCES.has(sourceRaw) ? sourceRaw : null;
-
-  const stravaUrlRaw = typeof r['stravaUrl'] === 'string' ? r['stravaUrl'].trim() : '';
-  const stravaUrl = STRAVA_URL_RE.test(stravaUrlRaw) ? stravaUrlRaw : null;
-
-  const stravaActivityId =
-    typeof r['stravaActivityId'] === 'string' && /^\d{1,40}$/.test(r['stravaActivityId'].trim())
-      ? r['stravaActivityId'].trim()
-      : null;
-
-  const shoeId =
-    typeof r['shoeId'] === 'string' && r['shoeId'].trim() ? r['shoeId'].trim().slice(0, 100) : null;
-  const planWorkoutId =
-    typeof r['planWorkoutId'] === 'string' && r['planWorkoutId'].trim()
-      ? r['planWorkoutId'].trim().slice(0, 100)
-      : null;
-  const summaryPolyline =
-    typeof r['summaryPolyline'] === 'string' && r['summaryPolyline'].length > 0
-      ? r['summaryPolyline'].slice(0, 10000)
-      : null;
-
-  return {
-    id,
-    date,
-    startTime,
-    distance: Math.round(distance * 1000) / 1000,
-    timeSeconds: Math.round(timeSeconds),
-    paceSeconds: Math.round(safePace * 100) / 100,
-    type,
-    notes,
-    elevationGain: numOrNull(r['elevationGain'], 0, 20000, true),
-    temperature: numOrNull(r['temperature'], -30, 65, false),
-    weather,
-    avgHr: numOrNull(r['avgHr'], 40, 240, true),
-    maxHr: numOrNull(r['maxHr'], 40, 250, true),
-    avgCadence: numOrNull(r['avgCadence'], 60, 260, true),
-    maxCadence: numOrNull(r['maxCadence'], 60, 280, true),
-    avgWatts: numOrNull(r['avgWatts'], 20, 1500, true),
-    gapPaceSeconds: numOrNull(r['gapPaceSeconds'], 120, 3600, false),
-    laps: Array.isArray(r['laps']) ? r['laps'].slice(0, 200) : null,
-    warmup: r['warmup'] && typeof r['warmup'] === 'object' ? r['warmup'] : null,
-    cooldown: r['cooldown'] && typeof r['cooldown'] === 'object' ? r['cooldown'] : null,
-    shoeId,
-    planWorkoutId,
-    stravaActivityId,
-    stravaUrl,
-    summaryPolyline,
-    source,
-  };
-}
 
 export function registerCloudRunsRoutes(app: Express): void {
   app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res: Response) => {
@@ -164,7 +74,7 @@ export function registerCloudRunsRoutes(app: Express): void {
 
       const sanitized: CloudRunPayload[] = [];
       for (const item of rawRuns.slice(0, MAX_BATCH)) {
-        const clean = sanitizeRunPayload(item);
+        const clean = sanitizeRunRecord(item);
         if (clean) sanitized.push(clean);
       }
 
@@ -174,9 +84,101 @@ export function registerCloudRunsRoutes(app: Express): void {
       const picture = typeof req.user!.picture === 'string' ? req.user!.picture : null;
 
       const user = await getOrCreateFirebaseUser(uid, email, name, picture);
-      const savedCount = await upsertCloudRunsForUser(user.id, sanitized);
+
+      // Load existing cloud_runs and Strava runs for centralized ±5 min UTC / ±10% distance deduplication
+      const existingRes = await dbQuery<{
+        id: string;
+        date: string;
+        start_time: string | null;
+        distance: number;
+        time_seconds: number;
+        strava_activity_id: string | null;
+        origin_table: 'cloud_runs' | 'runs';
+      }>(
+        `SELECT id, date, start_time, distance, time_seconds, strava_activity_id, 'cloud_runs'::text AS origin_table
+           FROM cloud_runs
+          WHERE user_id = $1
+         UNION ALL
+         SELECT id, date, start_time, distance_km AS distance, time_seconds, strava_activity_id::text AS strava_activity_id, 'runs'::text AS origin_table
+           FROM runs
+          WHERE user_id = $1`,
+        [user.id]
+      );
+
+      const poolCandidates: Array<DeduplicationCandidate & { originTable?: 'cloud_runs' | 'runs' }> =
+        existingRes.rows.map(r => ({
+          id: r.id,
+          date: r.date,
+          startTime: r.start_time,
+          distance: Number(r.distance),
+          timeSeconds: Number(r.time_seconds),
+          stravaActivityId: r.strava_activity_id,
+          originTable: r.origin_table,
+        }));
+
+      const toInsertOrUpdate: CloudRunPayload[] = [];
+      const duplicates: Array<{ id: string; existingId: string; message: string }> = [];
+
+      for (const run of sanitized) {
+        const dup = findDuplicateRun(run, poolCandidates);
+        if (dup.isDuplicate && dup.existingRun) {
+          duplicates.push({
+            id: run.id,
+            existingId: dup.existingRun.id,
+            message: dup.message || 'Treino já cadastrado.',
+          });
+          // Enrich missing telemetry metadata on existing cloud_runs row if applicable
+          const matched = dup.existingRun as { id: string; originTable?: 'cloud_runs' | 'runs' };
+          if (matched.originTable === 'cloud_runs') {
+            await dbQuery(
+              `UPDATE cloud_runs
+                  SET elevation_gain = COALESCE(elevation_gain, $1),
+                      avg_hr = COALESCE(avg_hr, $2),
+                      max_hr = COALESCE(max_hr, $3),
+                      avg_cadence = COALESCE(avg_cadence, $4),
+                      max_cadence = COALESCE(max_cadence, $5),
+                      avg_watts = COALESCE(avg_watts, $6),
+                      gap_pace_seconds = COALESCE(gap_pace_seconds, $7),
+                      summary_polyline = COALESCE(summary_polyline, $8),
+                      strava_url = COALESCE(strava_url, $9),
+                      strava_activity_id = COALESCE(strava_activity_id, $10),
+                      notes = COALESCE(NULLIF(notes, ''), $11),
+                      updated_at = NOW()
+                WHERE user_id = $12 AND id = $13`,
+              [
+                run.elevationGain,
+                run.avgHr,
+                run.maxHr,
+                run.avgCadence,
+                run.maxCadence,
+                run.avgWatts,
+                run.gapPaceSeconds,
+                run.summaryPolyline,
+                run.stravaUrl,
+                run.stravaActivityId,
+                run.notes,
+                user.id,
+                matched.id,
+              ]
+            );
+          }
+          continue;
+        }
+        toInsertOrUpdate.push(run);
+        poolCandidates.push({
+          id: run.id,
+          date: run.date,
+          startTime: run.startTime,
+          distance: run.distance,
+          timeSeconds: run.timeSeconds,
+          stravaActivityId: run.stravaActivityId,
+          originTable: 'cloud_runs',
+        });
+      }
+
+      const savedCount = await upsertCloudRunsForUser(user.id, toInsertOrUpdate);
       const runs = await getCloudRunsForFirebaseUid(uid);
-      res.json({ savedCount, runs });
+      res.json({ savedCount, runs, duplicates });
     } catch (error) {
       console.error('Failed to save cloud runs:', error);
       const message = error instanceof Error ? error.message : 'Erro ao sincronizar corridas.';

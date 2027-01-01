@@ -53,6 +53,7 @@ export function registerProfileRoutes(app: Express) {
         userId: user.id,
         provider: user.authSource,
         hasPassword: Boolean(user.hasPassword),
+        requirePasswordReset: Boolean(user.mustChangePassword),
         profile: profile ?? {
           name: user.name ?? '',
           fullName: '',
@@ -126,6 +127,7 @@ export function registerProfileRoutes(app: Express) {
         userId: user.id,
         provider: user.authSource,
         hasPassword: Boolean(user.hasPassword),
+        requirePasswordReset: Boolean(user.mustChangePassword),
         profile: updated,
       });
     } catch (error) {

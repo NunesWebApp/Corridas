@@ -5,102 +5,26 @@
 
 import type { Express, Request, Response } from 'express';
 import { dbQuery, getPool, initDatabase, isDbConfigured } from './db.ts';
-import { getAppUrl } from './oauthHelpers.ts';
+import { isAllowedRequestOrigin } from './oauthHelpers.ts';
+import {
+  findDuplicateRun,
+  RUN_ID_RE,
+  sanitizeRunRecord,
+  type DeduplicationCandidate,
+  type SanitizedRunRecord,
+} from './runDeduplication.ts';
 
 const INSTALLATION_ID_RE = /^[a-zA-Z0-9-]{16,64}$/;
-const RUN_ID_RE = /^[a-zA-Z0-9_.:-]{1,100}$/;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const START_TIME_RE = /^\d{2}:\d{2}$/;
 const APP_VERSION_RE = /^[0-9a-zA-Z._-]{1,24}$/;
-const STRAVA_URL_RE = /^https:\/\/www\.strava\.com\/activities\/\d+$/;
-const STRAVA_ID_RE = /^\d{1,40}$/;
-
 const ALLOWED_PLATFORMS = new Set(['ios', 'android', 'desktop']);
-const ALLOWED_TYPES = new Set(['Treino', 'Leve', 'Longão', 'Intervalado', 'Ritmo', 'Prova', 'Trail']);
-const ALLOWED_WEATHER = new Set(['Sol', 'Chuva', 'Vento']);
-const ALLOWED_SOURCES = new Set(['manual', 'strava_file', 'strava_api', 'gps_live']);
-
 const MAX_SYNC_BATCH = 200;
-
-interface SanitizedLap {
-  distanceKm: number;
-  timeSeconds: number;
-  paceSeconds: number;
-}
-
-interface SanitizedSegment {
-  distanceKm: number;
-  timeSeconds: number;
-}
-
-interface SanitizedOfflineRun {
-  id: string;
-  date: string;
-  startTime: string | null;
-  distance: number;
-  timeSeconds: number;
-  paceSeconds: number;
-  type: string;
-  notes: string | null;
-  elevationGain: number | null;
-  temperature: number | null;
-  weather: string | null;
-  avgHr: number | null;
-  maxHr: number | null;
-  avgCadence: number | null;
-  maxCadence: number | null;
-  avgWatts: number | null;
-  gapPaceSeconds: number | null;
-  laps: SanitizedLap[] | null;
-  warmup: SanitizedSegment | null;
-  cooldown: SanitizedSegment | null;
-  shoeId: string | null;
-  planWorkoutId: string | null;
-  stravaActivityId: string | null;
-  stravaUrl: string | null;
-  summaryPolyline: string | null;
-  source: string | null;
-}
 
 function isSameOriginMutation(req: Request): boolean {
   const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
   if (secFetchSite === 'cross-site') return false;
-
   const originHeader = req.headers.origin;
   if (!originHeader || typeof originHeader !== 'string') return true;
-
-  let originHost = '';
-  let originUrl = '';
-  try {
-    const parsed = new URL(originHeader);
-    originHost = parsed.host.toLowerCase();
-    originUrl = parsed.origin;
-  } catch {
-    return false;
-  }
-
-  const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase();
-  const host = String(req.headers.host || '').trim().toLowerCase();
-  if (originHost && (originHost === forwardedHost || originHost === host)) {
-    return true;
-  }
-
-  try {
-    if (originUrl === new URL(getAppUrl()).origin) return true;
-  } catch {
-    // Ignore invalid APP_URL
-  }
-
-  const explicitRedirect = process.env['STRAVA_REDIRECT_URI']?.trim();
-  if (explicitRedirect) {
-    try {
-      if (originUrl === new URL(explicitRedirect).origin) return true;
-    } catch {
-      // Ignore invalid STRAVA_REDIRECT_URI
-    }
-  }
-
-  return false;
+  return isAllowedRequestOrigin(originHeader, req);
 }
 
 function parseInstallationId(raw: unknown): string | null {
@@ -121,182 +45,6 @@ function parseAppVersion(raw: unknown): string {
     return raw.trim();
   }
   return '2.0.0';
-}
-
-function sanitizeSegment(raw: unknown): SanitizedSegment | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  const distanceKm = Number(obj.distanceKm);
-  const timeSeconds = Number(obj.timeSeconds);
-  if (!Number.isFinite(distanceKm) || distanceKm <= 0 || distanceKm > 100) return null;
-  if (!Number.isFinite(timeSeconds) || timeSeconds <= 0 || timeSeconds > 86400) return null;
-  return { distanceKm, timeSeconds };
-}
-
-function sanitizeOfflineRun(raw: unknown): SanitizedOfflineRun | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
-
-  const id = typeof r.id === 'string' ? r.id.trim() : '';
-  if (!RUN_ID_RE.test(id)) return null;
-
-  const date = typeof r.date === 'string' ? r.date.trim() : '';
-  if (!DATE_RE.test(date)) return null;
-
-  const distance = Number(r.distance);
-  if (!Number.isFinite(distance) || distance <= 0 || distance > 500) return null;
-
-  let timeSeconds = Number(r.timeSeconds);
-  let paceSeconds = Number(r.paceSeconds);
-  if (Number.isFinite(timeSeconds) && timeSeconds > 0 && timeSeconds <= 604800) {
-    paceSeconds = timeSeconds / distance;
-  } else if (Number.isFinite(paceSeconds) && paceSeconds > 0 && paceSeconds <= 7200) {
-    timeSeconds = paceSeconds * distance;
-  } else {
-    return null;
-  }
-
-  const type = typeof r.type === 'string' && ALLOWED_TYPES.has(r.type) ? r.type : 'Treino';
-  const startTime =
-    typeof r.startTime === 'string' && START_TIME_RE.test(r.startTime.trim())
-      ? r.startTime.trim()
-      : null;
-
-  const notes =
-    typeof r.notes === 'string' && r.notes.trim()
-      ? r.notes.trim().slice(0, 2000)
-      : null;
-
-  const rawEle = Number(r.elevationGain);
-  const elevationGain =
-    r.elevationGain !== null && r.elevationGain !== undefined && r.elevationGain !== '' &&
-    Number.isFinite(rawEle) && rawEle >= 0 && rawEle <= 15000
-      ? Math.round(rawEle)
-      : null;
-
-  const rawTemp = Number(r.temperature);
-  const temperature =
-    r.temperature !== null && r.temperature !== undefined && r.temperature !== '' &&
-    Number.isFinite(rawTemp) && rawTemp >= -30 && rawTemp <= 65
-      ? Math.round(rawTemp * 10) / 10
-      : null;
-
-  const weather =
-    typeof r.weather === 'string' && ALLOWED_WEATHER.has(r.weather) ? r.weather : null;
-
-  const rawAvgHr = Number(r.avgHr);
-  const avgHr =
-    r.avgHr !== null && r.avgHr !== undefined && r.avgHr !== '' &&
-    Number.isFinite(rawAvgHr) && rawAvgHr >= 40 && rawAvgHr <= 240
-      ? Math.round(rawAvgHr)
-      : null;
-
-  const rawMaxHr = Number(r.maxHr);
-  const maxHr =
-    r.maxHr !== null && r.maxHr !== undefined && r.maxHr !== '' &&
-    Number.isFinite(rawMaxHr) && rawMaxHr >= 50 && rawMaxHr <= 250 &&
-    (avgHr === null || rawMaxHr >= avgHr)
-      ? Math.round(rawMaxHr)
-      : null;
-
-  const rawAvgCad = Number(r.avgCadence);
-  const avgCadence =
-    r.avgCadence !== null && r.avgCadence !== undefined && r.avgCadence !== '' &&
-    Number.isFinite(rawAvgCad) && rawAvgCad >= 80 && rawAvgCad <= 260
-      ? Math.round(rawAvgCad)
-      : null;
-
-  const rawMaxCad = Number(r.maxCadence);
-  const maxCadence =
-    r.maxCadence !== null && r.maxCadence !== undefined && r.maxCadence !== '' &&
-    Number.isFinite(rawMaxCad) && rawMaxCad >= 80 && rawMaxCad <= 280 &&
-    (avgCadence === null || rawMaxCad >= avgCadence)
-      ? Math.round(rawMaxCad)
-      : null;
-
-  const rawAvgWatts = Number(r.avgWatts);
-  const avgWatts =
-    r.avgWatts !== null && r.avgWatts !== undefined && r.avgWatts !== '' &&
-    Number.isFinite(rawAvgWatts) && rawAvgWatts >= 40 && rawAvgWatts <= 1000
-      ? Math.round(rawAvgWatts)
-      : null;
-
-  const rawGap = Number(r.gapPaceSeconds);
-  const gapPaceSeconds =
-    r.gapPaceSeconds !== null && r.gapPaceSeconds !== undefined && r.gapPaceSeconds !== '' &&
-    Number.isFinite(rawGap) && rawGap >= 120 && rawGap <= 1800
-      ? Math.round(rawGap * 10) / 10
-      : null;
-
-  let laps: SanitizedLap[] | null = null;
-  if (Array.isArray(r.laps) && r.laps.length > 0) {
-    const cleanLaps: SanitizedLap[] = [];
-    for (const item of r.laps.slice(0, 200)) {
-      if (!item || typeof item !== 'object') continue;
-      const obj = item as Record<string, unknown>;
-      const d = Number(obj.distanceKm);
-      const t = Number(obj.timeSeconds);
-      if (!Number.isFinite(d) || d <= 0 || d > 100) continue;
-      if (!Number.isFinite(t) || t <= 0 || t > 86400) continue;
-      const pRaw = Number(obj.paceSeconds);
-      const p = Number.isFinite(pRaw) && pRaw > 0 && pRaw <= 7200 ? pRaw : t / d;
-      cleanLaps.push({ distanceKm: d, timeSeconds: t, paceSeconds: p });
-    }
-    if (cleanLaps.length > 0) laps = cleanLaps;
-  }
-
-  const warmup = sanitizeSegment(r.warmup);
-  const cooldown = sanitizeSegment(r.cooldown);
-
-  const shoeId =
-    typeof r.shoeId === 'string' && r.shoeId.trim() ? r.shoeId.trim().slice(0, 100) : null;
-  const planWorkoutId =
-    typeof r.planWorkoutId === 'string' && r.planWorkoutId.trim()
-      ? r.planWorkoutId.trim().slice(0, 150)
-      : null;
-  const stravaActivityId =
-    typeof r.stravaActivityId === 'string' && STRAVA_ID_RE.test(r.stravaActivityId.trim())
-      ? r.stravaActivityId.trim()
-      : null;
-  const stravaUrl =
-    typeof r.stravaUrl === 'string' && STRAVA_URL_RE.test(r.stravaUrl.trim())
-      ? r.stravaUrl.trim()
-      : null;
-  const summaryPolyline =
-    typeof r.summaryPolyline === 'string' && r.summaryPolyline.length > 0
-      ? r.summaryPolyline.slice(0, 10000)
-      : null;
-  const source =
-    typeof r.source === 'string' && ALLOWED_SOURCES.has(r.source) ? r.source : null;
-
-  return {
-    id,
-    date,
-    startTime,
-    distance,
-    timeSeconds,
-    paceSeconds,
-    type,
-    notes,
-    elevationGain,
-    temperature,
-    weather,
-    avgHr,
-    maxHr,
-    avgCadence,
-    maxCadence,
-    avgWatts,
-    gapPaceSeconds,
-    laps,
-    warmup,
-    cooldown,
-    shoeId,
-    planWorkoutId,
-    stravaActivityId,
-    stravaUrl,
-    summaryPolyline,
-    source,
-  };
 }
 
 export function registerTelemetryAndSyncRoutes(app: Express): void {
@@ -389,14 +137,14 @@ export function registerTelemetryAndSyncRoutes(app: Express): void {
       return;
     }
 
-    const sanitizedRuns: SanitizedOfflineRun[] = [];
+    const sanitizedRuns: SanitizedRunRecord[] = [];
     for (const item of rawRuns) {
-      const clean = sanitizeOfflineRun(item);
+      const clean = sanitizeRunRecord(item);
       if (clean) sanitizedRuns.push(clean);
     }
 
     if (sanitizedRuns.length === 0) {
-      res.json({ ok: true, syncedIds: [] });
+      res.json({ ok: true, syncedIds: [], duplicates: [] });
       return;
     }
 
@@ -419,6 +167,7 @@ export function registerTelemetryAndSyncRoutes(app: Express): void {
       const pool = getPool();
       const client = await pool.connect();
       const syncedIds: string[] = [];
+      const duplicates: Array<{ id: string; existingId: string; message: string }> = [];
 
       try {
         await client.query('BEGIN');
@@ -431,7 +180,73 @@ export function registerTelemetryAndSyncRoutes(app: Express): void {
           [installationId, isPwa, platform, appVersion]
         );
 
+        const existingOfflineRes = await client.query<{
+          id: string;
+          date: string;
+          start_time: string | null;
+          distance: number;
+          time_seconds: number;
+          strava_activity_id: string | null;
+        }>(
+          `SELECT id, date, start_time, distance, time_seconds, strava_activity_id
+             FROM offline_runs
+            WHERE installation_id = $1`,
+          [installationId]
+        );
+
+        const candidates: DeduplicationCandidate[] = existingOfflineRes.rows.map(r => ({
+          id: r.id,
+          date: r.date,
+          startTime: r.start_time,
+          distance: Number(r.distance),
+          timeSeconds: Number(r.time_seconds),
+          stravaActivityId: r.strava_activity_id,
+        }));
+
         for (const run of sanitizedRuns) {
+          const dup = findDuplicateRun(run, candidates);
+          if (dup.isDuplicate && dup.existingRun) {
+            // Enrich missing metadata on existing row instead of duplicating volume
+            await client.query(
+              `UPDATE offline_runs
+                  SET elevation_gain = COALESCE(elevation_gain, $1),
+                      avg_hr = COALESCE(avg_hr, $2),
+                      max_hr = COALESCE(max_hr, $3),
+                      avg_cadence = COALESCE(avg_cadence, $4),
+                      max_cadence = COALESCE(max_cadence, $5),
+                      avg_watts = COALESCE(avg_watts, $6),
+                      gap_pace_seconds = COALESCE(gap_pace_seconds, $7),
+                      summary_polyline = COALESCE(summary_polyline, $8),
+                      strava_url = COALESCE(strava_url, $9),
+                      strava_activity_id = COALESCE(strava_activity_id, $10),
+                      notes = COALESCE(NULLIF(notes, ''), $11),
+                      updated_at = NOW()
+                WHERE installation_id = $12 AND id = $13`,
+              [
+                run.elevationGain,
+                run.avgHr,
+                run.maxHr,
+                run.avgCadence,
+                run.maxCadence,
+                run.avgWatts,
+                run.gapPaceSeconds,
+                run.summaryPolyline,
+                run.stravaUrl,
+                run.stravaActivityId,
+                run.notes,
+                installationId,
+                dup.existingRun.id,
+              ]
+            );
+            duplicates.push({
+              id: run.id,
+              existingId: dup.existingRun.id,
+              message: dup.message || 'Treino já cadastrado.',
+            });
+            syncedIds.push(run.id);
+            continue;
+          }
+
           await client.query(
             `INSERT INTO offline_runs (
                installation_id, id, date, start_time, distance, time_seconds, pace_seconds,
@@ -503,6 +318,14 @@ export function registerTelemetryAndSyncRoutes(app: Express): void {
               run.source,
             ]
           );
+          candidates.push({
+            id: run.id,
+            date: run.date,
+            startTime: run.startTime,
+            distance: run.distance,
+            timeSeconds: run.timeSeconds,
+            stravaActivityId: run.stravaActivityId,
+          });
           syncedIds.push(run.id);
         }
 
@@ -514,7 +337,7 @@ export function registerTelemetryAndSyncRoutes(app: Express): void {
         client.release();
       }
 
-      res.json({ ok: true, syncedIds });
+      res.json({ ok: true, syncedIds, duplicates });
     } catch (err) {
       console.error('Offline runs sync failed:', err);
       res.status(500).json({ ok: false, error: 'Erro ao sincronizar treinos.' });

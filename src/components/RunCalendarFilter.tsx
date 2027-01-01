@@ -28,6 +28,7 @@ import {
 interface RunCalendarFilterProps {
   runs: Run[];
   onSelectRun: (run: Run) => void;
+  onGenerateWorkoutPlan?: (run: Run, focusMode: 'trail' | 'run') => void;
   renderRunList: (visibleRuns: Run[]) => React.ReactNode;
 }
 
@@ -80,6 +81,7 @@ function getTodayStr(): string {
 export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
   runs,
   onSelectRun,
+  onGenerateWorkoutPlan,
   renderRunList,
 }) => {
   const { t, i18n } = useTranslation();
@@ -558,43 +560,67 @@ export const RunCalendarFilter: React.FC<RunCalendarFilterProps> = ({
               </div>
               <div className="space-y-1.5">
                 {multiRunDayList.map(run => (
-                  <button
+                  <div
                     key={run.id}
-                    type="button"
-                    onClick={() => onSelectRun(run)}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-left transition-colors cursor-pointer"
+                    className="rounded-xl bg-slate-50 border border-slate-200 hover:border-blue-300 transition-colors overflow-hidden"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          LEGEND_DOT_COLORS[run.type] || LEGEND_DOT_COLORS.Treino
-                        }`}
-                      />
-                      <span className="text-xs font-extrabold text-slate-800 truncate">
-                        {t(`workoutTypes.${run.type}`, run.type)}
-                      </span>
-                      {(run.type === 'Trail' || (run.elevationGain && run.elevationGain >= 40)) &&
-                        run.elevationGain !== undefined &&
-                        run.elevationGain > 0 && (
-                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-1.5 py-0.5 rounded-full shrink-0">
-                            <Mountain className="w-2.5 h-2.5" />+{run.elevationGain}m
+                    <button
+                      type="button"
+                      onClick={() => onSelectRun(run)}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-2 hover:bg-blue-50/70 text-left transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            LEGEND_DOT_COLORS[run.type] || LEGEND_DOT_COLORS.Treino
+                          }`}
+                        />
+                        <span className="text-xs font-extrabold text-slate-800 truncate">
+                          {t(`workoutTypes.${run.type}`, run.type)}
+                        </span>
+                        {(run.type === 'Trail' || (run.elevationGain && run.elevationGain >= 40)) &&
+                          run.elevationGain !== undefined &&
+                          run.elevationGain > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-200 px-1.5 py-0.5 rounded-full shrink-0">
+                              <Mountain className="w-2.5 h-2.5" />+{run.elevationGain}m
+                            </span>
+                          )}
+                        {run.startTime && (
+                          <span className="text-[10px] font-semibold text-slate-400">
+                            {run.startTime}
                           </span>
                         )}
-                      {run.startTime && (
-                        <span className="text-[10px] font-semibold text-slate-400">
-                          {run.startTime}
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span className="text-xs font-black text-blue-700">
+                          {formatKmFull(run.distance, locale)} km
                         </span>
-                      )}
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span className="text-xs font-black text-blue-700">
-                        {formatKmFull(run.distance, locale)} km
-                      </span>
-                      <span className="block text-[10px] font-semibold text-slate-500">
-                        {formatPaceShort(run.paceSeconds)} /km
-                      </span>
-                    </div>
-                  </button>
+                        <span className="block text-[10px] font-semibold text-slate-500">
+                          {formatPaceShort(run.paceSeconds)} /km
+                        </span>
+                      </div>
+                    </button>
+                    {onGenerateWorkoutPlan && (
+                      <div className="px-2.5 pb-2 pt-1 flex items-center gap-1.5 border-t border-slate-200/70 bg-white/60">
+                        <button
+                          type="button"
+                          onClick={() => onGenerateWorkoutPlan(run, 'trail')}
+                          className="flex-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-colors cursor-pointer truncate"
+                          title="Gerar Planilha/Instrução Trail para este treino"
+                        >
+                          ⛰️ Planilha Trail
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onGenerateWorkoutPlan(run, 'run')}
+                          className="flex-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition-colors cursor-pointer truncate"
+                          title="Gerar Planilha/Instrução Run para este treino"
+                        >
+                          🏃 Planilha Run
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 ))}
               </div>
             </div>

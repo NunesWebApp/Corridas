@@ -453,7 +453,7 @@ export default function StravaConnectCard({
     return (
       <section className="bg-white rounded-3xl p-5 border border-orange-200/80 shadow-sm">
         <div className="flex items-center space-x-2 text-xs text-slate-400">
-          <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#FC5200]" />
+          <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#FC4C02]" />
           <span>{t('strava.checking')}</span>
         </div>
       </section>
@@ -464,8 +464,8 @@ export default function StravaConnectCard({
     <section className="bg-white rounded-3xl p-5 border border-orange-200 shadow-sm space-y-3.5">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center space-x-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-orange-50 text-[#FC5200] border border-orange-100 flex items-center justify-center shrink-0">
-            <RefreshCw className="w-4 h-4" />
+          <div className="w-9 h-9 rounded-xl bg-[#FC4C02]/10 text-[#FC4C02] border border-[#FC4C02]/25 flex items-center justify-center shrink-0">
+            <StravaChevronIcon className="w-4 h-4" />
           </div>
           <div className="min-w-0">
             <h2 className="text-sm font-extrabold text-slate-900 leading-tight">
@@ -512,12 +512,12 @@ export default function StravaConnectCard({
                 className="w-10 h-10 rounded-full object-cover border border-orange-200 shrink-0"
               />
             ) : (
-              <div className="w-10 h-10 rounded-full bg-[#FC5200]/15 text-[#FC5200] flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-full bg-[#FC4C02]/15 text-[#FC4C02] flex items-center justify-center shrink-0">
                 <Activity className="w-5 h-5" />
               </div>
             )}
             <div className="min-w-0 flex-1">
-              <div className="text-[10px] font-bold uppercase tracking-wide text-[#FC5200]">
+              <div className="text-[10px] font-bold uppercase tracking-wide text-[#FC4C02]">
                 Conectado no Strava como
               </div>
               <div className="text-xs font-extrabold text-slate-900 truncate">
@@ -545,7 +545,7 @@ export default function StravaConnectCard({
               type="button"
               onClick={handleManualSync}
               disabled={syncing || disconnecting}
-              className="w-full h-11 flex items-center justify-center space-x-2 bg-[#FC5200] hover:bg-[#e34a00] disabled:opacity-60 text-white px-4 rounded-xl text-xs font-bold transition-colors shadow-sm"
+              className="w-full h-11 flex items-center justify-center space-x-2 bg-[#FC4C02] hover:bg-[#e34402] disabled:opacity-60 text-white px-4 rounded-xl text-xs font-bold transition-colors shadow-sm"
             >
               <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
               <span>{syncing ? t('strava.syncing') : t('strava.syncBtn')}</span>
@@ -653,10 +653,10 @@ export default function StravaConnectCard({
             type="button"
             onClick={handleConnect}
             disabled={connecting || !status}
-            className="w-full h-12 flex items-center justify-center space-x-2.5 bg-[#FC5200] hover:bg-[#e34a00] disabled:opacity-60 text-white px-5 rounded-xl text-sm font-bold tracking-tight transition-colors shadow-sm cursor-pointer"
+            className="w-full h-12 flex items-center justify-center space-x-2.5 bg-[#FC4C02] hover:bg-[#e34402] disabled:opacity-60 text-white px-5 rounded-xl text-sm font-bold tracking-tight transition-colors shadow-sm cursor-pointer"
           >
             <StravaChevronIcon className="w-4 h-4 shrink-0" />
-            <span>{connecting ? t('strava.openingStrava') : t('strava.connectBtn')}</span>
+            <span>{connecting ? t('strava.openingStrava') : 'Connect with Strava'}</span>
           </button>
           <p className="text-[10px] text-slate-400 leading-relaxed">
             Integração opcional apenas para importar e sincronizar suas corridas. Seu perfil nativo e foto no app não são alterados pelo Strava.
@@ -687,10 +687,11 @@ export default function StravaConnectCard({
           href="https://www.strava.com"
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 hover:text-[#FC5200]"
+          className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 hover:text-[#FC4C02]"
         >
-          <span>{status?.connected ? t('strava.poweredBy') : t('strava.compatibleWith')}</span>
-          <span className="font-bold text-[#FC5200]">Strava</span>
+          <StravaChevronIcon className="w-3 h-3 text-[#FC4C02]" />
+          <span>Powered by</span>
+          <span className="font-black text-[#FC4C02]">STRAVA</span>
         </a>
       </div>
     </section>

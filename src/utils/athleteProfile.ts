@@ -112,6 +112,7 @@ export async function checkRemoteProfileSession(): Promise<{
   authenticated: boolean;
   provider?: 'firebase' | 'strava' | 'local';
   hasPassword?: boolean;
+  requirePasswordReset?: boolean;
 }> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { authenticated: false };
@@ -123,11 +124,13 @@ export async function checkRemoteProfileSession(): Promise<{
       authenticated?: boolean;
       provider?: 'firebase' | 'strava' | 'local';
       hasPassword?: boolean;
+      requirePasswordReset?: boolean;
     };
     return {
       authenticated: data.authenticated !== false,
       provider: data.provider,
       hasPassword: Boolean(data.hasPassword || hasFirebasePasswordProvider()),
+      requirePasswordReset: Boolean(data.requirePasswordReset),
     };
   } catch {
     return { authenticated: false };
@@ -276,6 +279,7 @@ export type DirectAuthResult =
   | {
       ok: true;
       userId: string;
+      requirePasswordReset?: boolean;
       profile: {
         name: string;
         fullName: string;
@@ -352,11 +356,12 @@ export async function registerDirectAppAccount(payload: {
 }
 
 export async function loginDirectAppAccount(payload: {
-  cpf: string;
+  cpf?: string;
+  email?: string;
   password: string;
 }): Promise<DirectAuthResult> {
   try {
-    const res = await fetch('/api/auth/direct/login', {
+    const res = await fetch('/api/auth/login', {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -364,12 +369,14 @@ export async function loginDirectAppAccount(payload: {
         'X-Requested-With': 'fetch',
       },
       body: JSON.stringify({
-        cpf: unformatCPF(payload.cpf),
+        ...(payload.cpf ? { cpf: unformatCPF(payload.cpf) } : {}),
+        ...(payload.email ? { email: payload.email.trim().toLowerCase() } : {}),
         password: payload.password,
       }),
     });
     const data = (await res.json().catch(() => ({}))) as {
       userId?: string;
+      requirePasswordReset?: boolean;
       error?: string;
       code?: string;
       profile?: {
@@ -385,19 +392,20 @@ export async function loginDirectAppAccount(payload: {
         ok: false,
         status: res.status,
         code: data.code,
-        error: data.error || 'CPF ou senha incorretos.',
+        error: data.error || 'Credenciais incorretas.',
       };
     }
     setPendingAthleteProfileSync(false);
     return {
       ok: true,
       userId: data.userId,
+      requirePasswordReset: Boolean(data.requirePasswordReset),
       profile: {
         name: data.profile?.name || '',
         fullName: data.profile?.fullName || '',
         birthDate: data.profile?.birthDate || '',
-        cpf: unformatCPF(data.profile?.cpf || payload.cpf),
-        email: data.profile?.email || '',
+        cpf: unformatCPF(data.profile?.cpf || payload.cpf || ''),
+        email: data.profile?.email || payload.email || '',
       },
     };
   } catch {
@@ -405,6 +413,78 @@ export async function loginDirectAppAccount(payload: {
       ok: false,
       status: 0,
       error: 'Sem conexão com o servidor. Verifique sua internet e tente novamente.',
+    };
+  }
+}
+
+export async function requestNativeForgotPassword(email: string): Promise<{
+  ok: boolean;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/auth/forgot-password', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'fetch',
+      },
+      body: JSON.stringify({ email: email.trim().toLowerCase() }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: data.error || 'Não foi possível solicitar a recuperação de senha.',
+      };
+    }
+    return {
+      ok: true,
+      message:
+        data.message ||
+        'Se o e-mail informado estiver cadastrado, enviamos uma senha temporária válida por 20 minutos.',
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Sem conexão com o servidor. Verifique sua internet e tente novamente.',
+    };
+  }
+}
+
+export async function changeNativePassword(newPassword: string): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await sessionProfileFetch('/api/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'fetch',
+      },
+      body: JSON.stringify({ newPassword }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        error: data.error || 'Não foi possível salvar sua nova senha.',
+      };
+    }
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      error: 'Sem conexão com o servidor. Tente novamente.',
     };
   }
 }

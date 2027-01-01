@@ -23,6 +23,7 @@ interface RunSplitsModalProps {
   onOpenPhoto?: (index: number) => void;
   onShare: (run: Run) => void;
   onEdit: (run: Run) => void;
+  onGenerateWorkoutPlan?: (run: Run, focusMode: 'trail' | 'run') => void;
   onClose: () => void;
 }
 
@@ -67,6 +68,7 @@ export default function RunSplitsModal({
   onOpenPhoto,
   onShare,
   onEdit,
+  onGenerateWorkoutPlan,
   onClose,
 }: RunSplitsModalProps) {
   const { t } = useTranslation();
@@ -616,16 +618,55 @@ export default function RunSplitsModal({
           </div>
         )}
 
-        {isSafeStravaUrl(run.stravaUrl) && (
-          <a
-            href={run.stravaUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center space-x-1.5 text-xs font-bold underline text-[#FC5200] hover:opacity-80"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>{t('splits.viewOnStrava')}</span>
-          </a>
+        {(run.source === 'strava_api' || isSafeStravaUrl(run.stravaUrl)) && (
+          <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+            {isSafeStravaUrl(run.stravaUrl) ? (
+              <a
+                href={run.stravaUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center space-x-1.5 text-xs font-bold underline text-[#FC4C02] hover:opacity-80"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{t('splits.viewOnStrava')}</span>
+              </a>
+            ) : <span />}
+            <a
+              href="https://www.strava.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FC4C02]/10 border border-[#FC4C02]/25 text-[10px] font-black uppercase tracking-wider text-[#FC4C02]"
+            >
+              <span>Powered by STRAVA</span>
+            </a>
+          </div>
+        )}
+
+        {onGenerateWorkoutPlan && (
+          <div className="grid grid-cols-1 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onGenerateWorkoutPlan(run, 'trail');
+              }}
+              className="w-full bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 py-2.5 px-3 rounded-xl font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <span>⛰️</span>
+              <span>Gerar Planilha/Instrução Trail para este treino</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onGenerateWorkoutPlan(run, 'run');
+              }}
+              className="w-full bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 py-2.5 px-3 rounded-xl font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <span>🏃</span>
+              <span>Gerar Planilha/Instrução Run para este treino</span>
+            </button>
+          </div>
         )}
 
         <div className="flex space-x-2 pt-1">

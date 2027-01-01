@@ -13,6 +13,8 @@ import { registerProfileRoutes } from './server/profileRoutes.ts';
 import { registerSocialRoutes } from './server/socialRoutes.ts';
 import { registerLocalAuthRoutes } from './server/localAuthRoutes.ts';
 import { registerSponsorMetricsRoutes } from './server/sponsorMetricsRoutes.ts';
+import { registerWorkoutFocusPlanRoutes } from './server/workoutFocusPlanRoutes.ts';
+import { buildRecentHistoryCalibration } from './server/trainingHistorySummary.ts';
 import { closePool } from './src/db/index.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1171,6 +1173,7 @@ async function startServer() {
   registerSocialRoutes(app);
   registerLocalAuthRoutes(app);
   registerSponsorMetricsRoutes(app);
+  registerWorkoutFocusPlanRoutes(app);
 
   let aiClient: GoogleGenAI | null = null;
   let aiClientKey = '';
@@ -1244,6 +1247,7 @@ async function startServer() {
       const selectionMode: 'all' | 'selected' = req.body?.selectionMode === 'selected' ? 'selected' : 'all';
       const totalAvailableRuns = Number(req.body?.totalAvailableRuns) > 0 ? Number(req.body.totalAvailableRuns) : sortedRuns.length;
       const info = analyzeBiometricsAndRuns(req.body, sortedRuns);
+      const recentCalibration = buildRecentHistoryCalibration(sortedRuns);
 
       let runsSummary = 'Nenhum treino anterior cadastrado (corredor iniciando histórico).';
       if (sortedRuns.length > 0) {
@@ -1375,20 +1379,22 @@ Perfil e Biometria:
 - Duração da planilha: ${info.duration === 'monthly' ? 'Mensal (4 semanas completas com periodização 3:1 — gere exatamente ' + info.daysPerWeek * 4 + ' treinos, usando SOMENTE os dias disponíveis em cada semana)' : 'Semanal (7 dias — gere exatamente ' + info.daysPerWeek + ' treinos, um para cada dia disponível)'}
 - Dias da semana disponíveis para treino (${info.daysPerWeek} dias): ${availableDaysText} (NÃO agende treinos em outros dias da semana)
 
+${recentCalibration.promptBlock}
+
 Histórico de Treinos Registrados (${selectionMode === 'selected' ? 'Seleção Personalizada' : 'Todas as Corridas'}):
 ${runsSummary}
 
 Instruções obrigatórias:
-1. Utilize TODAS as estatísticas fornecidas (volume total, altimetria D+, treinos de tiros/voltas, clima, FC observada e notas) junto da biometria (idade, IMC, proteção articular) e do pace alvo da meta do usuário. Se houver diferença grande entre o pace atual e o pace da meta, explique no resumo como os treinos leves protegem a base e os treinos de ritmo/intervalados aproximam o corredor da meta com segurança.
+1. Utilize TODAS as estatísticas fornecidas (volume total, resumo de 30 e 60 dias, altimetria D+, treinos de tiros/voltas, clima, FC observada e notas) junto da biometria (idade, IMC, proteção articular) e do pace alvo da meta do usuário. Se houver diferença grande entre o pace atual e o pace da meta, explique no resumo como os treinos leves protegem a base e os treinos de ritmo/intervalados aproximam o corredor da meta com segurança.
 2. Se houver altimetria relevante (D+ elevado), considere o esforço em subidas ao calibrar ritmos e inclua orientações práticas de cadência/força. Se houver treinos de tiros/voltas anteriores, use o ritmo médio dos tiros como referência para prescrever os intervalados.
-3. Nunca prescreva salto brusco de volume em relação ao volume semanal atual (${info.weeklyVolumeCurrent} km/sem) e respeite a faixa etária (${info.ageNum} anos) e IMC (${info.bmi}).
+3. Nunca prescreva salto brusco de volume em relação ao volume semanal atual (${info.weeklyVolumeCurrent} km/sem · média 30d: ${recentCalibration.weeklyAvgKm30d} km/sem) e respeite a faixa etária (${info.ageNum} anos) e IMC (${info.bmi}).
 4. Use SEMPRE o formato de pace "M:SS min/km" (ex: "5:45 min/km").
 5. O campo "type" deve ser exatamente um de: "Treino", "Leve", "Longão", "Intervalado", "Ritmo", "Prova".
 6. Em treinos intervalados, detalhe aquecimento, repetições, pace dos tiros, recuperação e desaquecimento.
 7. Retorne APENAS JSON válido com a estrutura:
 {
   "title": "Título motivador da planilha",
-  "summary": "Resumo executivo citando explicitamente a análise biométrica (idade, IMC, FC máx.), o histórico de treinos analisado e a meta de pace/distância.",
+  "summary": "Resumo executivo citando explicitamente a análise biométrica (idade, IMC, FC máx.), o histórico real dos últimos 30–60 dias e a meta de pace/distância.",
   "workouts": [
     {
       "day": "Terça-feira",
@@ -1401,18 +1407,20 @@ Instruções obrigatórias:
 }
 `;
 
-          const response = await getAiClient(apiKey!).models.generateContent({
-            model: 'gemini-3.5-flash-lite',
-            contents: prompt,
-            config: {
-              systemInstruction: transitionMode
-                ? `You are a certified running coach and sports physiologist specializing in safe walk-to-run progression. ${languageDirective} Respond strictly with valid JSON.`
-                : `You are an elite running coach specializing in exercise physiology and data-driven training plans. ${languageDirective} Respond strictly with valid JSON.`,
-              responseMimeType: 'application/json',
+          const interaction = await getAiClient(apiKey!).interactions.create({
+            model: 'gemini-helium',
+            input: prompt,
+            system_instruction: transitionMode
+              ? `You are a certified running coach and sports physiologist specializing in safe walk-to-run progression. ${languageDirective} Respond strictly with valid JSON.`
+              : `You are an elite running coach specializing in exercise physiology and data-driven training plans. ${languageDirective} Respond strictly with valid JSON.`,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
             },
           });
 
-          const jsonText = response.text?.trim() || '{}';
+          const jsonText = interaction.output_text?.trim() || '{}';
           const cleanedJson = jsonText.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/\s*```$/, '');
           const planData = JSON.parse(cleanedJson);
 
@@ -1779,23 +1787,14 @@ Ao gerar uma planilha de Trail Running:
         return res.json(localPlan);
       }
 
+      const recentTrailCalibration = buildRecentHistoryCalibration(sortedRuns);
       const historySummary =
         sortedRuns.length === 0
           ? 'Atleta sem corridas registradas anteriormente (início do histórico).'
-          : `Histórico real: ${sortedRuns.length} corridas (${totalKm} km totais), sendo ${trailHistory.length} com D+ >= 40m. ` +
+          : `${recentTrailCalibration.promptBlock}\n\nResumo acumulado geral: ${sortedRuns.length} corridas (${totalKm} km totais), sendo ${trailHistory.length} com D+ >= 40m. ` +
             `Altimetria total acumulada: ${totalEle} m D+ | Maior subida única: ${maxSingleEle} m D+` +
             `${estimatedMaxHr ? ` | FC máx. ${maxHrObs >= 120 ? 'observada' : 'estimada (Tanaka)'}: ${estimatedMaxHr} bpm` : ''}` +
-            `${avgHrObs ? ` | FC média observada: ${avgHrObs} bpm` : ''}. ` +
-            `Últimos treinos relevantes:\n` +
-            sortedRuns
-              .slice(0, 12)
-              .map(
-                r =>
-                  `- ${r.date} | ${r.distance} km | Tempo: ${formatTimeHMS(r.timeSeconds)} | Pace: ${formatPaceMinKm(r.paceSeconds)}${
-                    r.elevationGain ? ` | D+: ${Math.round(r.elevationGain)}m` : ''
-                  }${r.avgHr ? ` | FC: ${r.avgHr} bpm` : ''}`
-              )
-              .join('\n');
+            `${avgHrObs ? ` | FC média observada: ${avgHrObs} bpm` : ''}.`;
 
       const systemInstruction = `${TRAIL_PROMPT_INSTRUCTIONS}
 Escreva "title", "summary", cada "day" e cada "description" em ${languageLabel}.

@@ -104,6 +104,7 @@ export interface FeedTabProps {
   unlockedBadges: Record<string, string>;
   onSelectRun: (run: Run) => void;
   onShareRun: (run: Run) => void;
+  onGenerateWorkoutPlan?: (run: Run, focusMode: 'trail' | 'run') => void;
   onOpenBadges: () => void;
   onOpenProfile: () => void;
   onOpenAddRun: () => void;
@@ -449,6 +450,7 @@ export default function FeedTab({
   unlockedBadges,
   onSelectRun,
   onShareRun,
+  onGenerateWorkoutPlan,
   onOpenBadges,
   onOpenProfile,
   onOpenAddRun,
@@ -2064,7 +2066,9 @@ export default function FeedTab({
                       {run.source === 'strava_api' && (
                         <>
                           <span>·</span>
-                          <span className="font-bold text-orange-600">Strava</span>
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FC4C02]/10 border border-[#FC4C02]/25 text-[9.5px] font-black uppercase tracking-wide text-[#FC4C02]">
+                            Powered by STRAVA
+                          </span>
                         </>
                       )}
                       {run.source === 'gps_live' && (
@@ -2211,23 +2215,45 @@ export default function FeedTab({
               )}
 
               {/* Quick Actions */}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => onSelectRun(run)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold transition-colors cursor-pointer"
-                >
-                  <ListOrdered className="w-3.5 h-3.5" />
-                  <span>{t('feed.detailsBtn')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onShareRun(run)}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition-colors cursor-pointer"
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>{t('feed.shareCardBtn')}</span>
-                </button>
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelectRun(run)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    <ListOrdered className="w-3.5 h-3.5" />
+                    <span>{t('feed.detailsBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onShareRun(run)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>{t('feed.shareCardBtn')}</span>
+                  </button>
+                </div>
+                {onGenerateWorkoutPlan && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onGenerateWorkoutPlan(run, 'trail')}
+                      className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition-colors cursor-pointer"
+                    >
+                      <span>⛰️</span>
+                      <span className="truncate">Gerar Planilha/Instrução Trail</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onGenerateWorkoutPlan(run, 'run')}
+                      className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold transition-colors cursor-pointer"
+                    >
+                      <span>🏃</span>
+                      <span className="truncate">Gerar Planilha/Instrução Run</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {renderReactionsAndComments(item)}

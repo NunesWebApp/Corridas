@@ -17,6 +17,7 @@ export interface AuthenticatedSessionUser {
   profilePicture: string | null;
   authSource: 'firebase' | 'strava' | 'local';
   hasPassword: boolean;
+  mustChangePassword: boolean;
 }
 
 export interface SessionAuthRequest extends Request {
@@ -58,6 +59,7 @@ export async function resolveSessionUser(req: Request): Promise<AuthenticatedSes
               profilePicture: user.profilePicture ?? decoded.picture ?? null,
               authSource: 'firebase',
               hasPassword: Boolean(user.passwordHash),
+              mustChangePassword: Boolean(user.mustChangePassword),
             };
           }
         }
@@ -78,8 +80,9 @@ export async function resolveSessionUser(req: Request): Promise<AuthenticatedSes
         profile_picture: string | null;
         strava_athlete_id: number | null;
         has_password: boolean;
+        must_change_password: boolean;
       }>(
-        'SELECT id, uid, email, name, profile_picture, strava_athlete_id, (password_hash IS NOT NULL) AS has_password FROM users WHERE id = $1 LIMIT 1',
+        'SELECT id, uid, email, name, profile_picture, strava_athlete_id, (password_hash IS NOT NULL) AS has_password, must_change_password FROM users WHERE id = $1 LIMIT 1',
         [userId]
       );
       const row = result.rows[0];
@@ -92,6 +95,7 @@ export async function resolveSessionUser(req: Request): Promise<AuthenticatedSes
           profilePicture: row.profile_picture ?? null,
           authSource: row.has_password ? 'local' : row.strava_athlete_id ? 'strava' : 'local',
           hasPassword: Boolean(row.has_password),
+          mustChangePassword: Boolean(row.must_change_password),
         };
       }
     }
