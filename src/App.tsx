@@ -35,6 +35,7 @@ import {
   HardDrive,
   FileUp,
   Sun,
+  Moon,
   CloudRain,
   Wind,
   Thermometer,
@@ -72,9 +73,22 @@ import {
   flushPendingDeletes,
   flushPendingTelemetryPings,
   getOrCreateInstallationId,
+  processSyncOutbox,
   sendOrQueueTelemetryPing,
   syncRunsBatch,
 } from './utils/offlineSync';
+import {
+  computeSegmentedMonthlyStats,
+  idbGetAllCachedRuns,
+  idbGetMonthlyStatsSummary,
+  idbReplaceCachedRuns,
+  idbSaveMonthlyStatsSummary,
+  isIndexedDbAvailable,
+  isRunTrailModality,
+  migrateLegacyLocalStorageToIndexedDb,
+  type MonthlyStatsSummarySnapshot,
+} from './lib/indexedDb';
+import { useThemePreference } from './lib/theme';
 import { SponsorBanner } from './components/SponsorBanner';
 import {
   RunPhoto,
@@ -119,6 +133,7 @@ import MotivationToast, { type ToastPayload } from './components/MotivationToast
 import NotificationsModal from './components/NotificationsModal';
 import PrivacyPolicyModal from './components/PrivacyPolicyModal';
 import FeedTab from './components/FeedTab';
+import { fetchMyFriends } from './utils/social';
 import TrailModePanel from './components/TrailModePanel';
 import WeekdaySelector, {
   normalizeAvailableDays,
@@ -152,6 +167,27 @@ import {
   normalizeAppLanguage,
   type SupportedLanguage,
 } from './i18n';
+
+// Redirecionamento imediato no navegador para qualquer acesso vindo de ai.studio
+if (typeof window !== 'undefined') {
+  const currentHost = window.location.hostname.toLowerCase();
+  if (currentHost === 'ai.studio' || currentHost.endsWith('.ai.studio')) {
+    const safePath =
+      '/' +
+      `${window.location.pathname || '/'}${window.location.search || ''}${window.location.hash || ''}`.replace(
+        /^[\\/]+/,
+        ''
+      );
+    try {
+      const target = new URL(safePath, 'https://corridas-de-rua.app');
+      if (target.origin === 'https://corridas-de-rua.app') {
+        window.location.replace(target.toString());
+      }
+    } catch {
+      window.location.replace('https://corridas-de-rua.app/');
+    }
+  }
+}
 
 function isSafeStravaUrl(url?: string): boolean {
   return typeof url === 'string' && /^https:\/\/www\.strava\.com\/activities\/\d+$/.test(url);
@@ -205,8 +241,14 @@ export interface Run {
   timeSeconds: number; // total time in seconds
   paceSeconds: number; // seconds per km
   type: 'Treino' | 'Leve' | 'Longão' | 'Intervalado' | 'Ritmo' | 'Prova' | 'Trail';
+  modality?: 'run' | 'trail';
   notes?: string;
   elevationGain?: number; // meters climbed (D+)
+  tss?: number;
+  acwrRatio?: number;
+  strideLengthCm?: number;
+  groundContactTimeMs?: number;
+  verticalOscillationCm?: number;
   temperature?: number; // Celsius
   weather?: WeatherCondition;
   avgHr?: number; // bpm
@@ -596,6 +638,10 @@ export default function App() {
   }, [isLangMenuOpen]);
   const txWorkoutType = (type: string) => t(`workoutTypes.${type}`, { defaultValue: type });
   const [activeTab, setActiveTab] = useState<'dashboard' | 'feed' | 'trail' | 'coach'>('dashboard');
+  const [dashboardModality, setDashboardModality] = useState<'all' | 'run' | 'trail'>('all');
+  const [cachedStatsSnapshot, setCachedStatsSnapshot] = useState<MonthlyStatsSummarySnapshot | null>(null);
+  const { resolvedTheme, toggleQuickTheme } = useThemePreference();
+  const hasHydratedIdbRunsRef = useRef(false);
 
   const [runs, setRuns] = useState<Run[]>(() => {
     try {
@@ -706,6 +752,14 @@ export default function App() {
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
 
   useEffect(() => {
+    if (isIndexedDbAvailable()) {
+      if (!hasHydratedIdbRunsRef.current) return;
+      void idbReplaceCachedRuns(runs).catch((e) => console.error(e));
+      void idbSaveMonthlyStatsSummary(runs)
+        .then((snap) => setCachedStatsSnapshot(snap))
+        .catch((e) => console.error(e));
+      return;
+    }
     try {
       localStorage.setItem('corridas_de_rua_runs_v1', JSON.stringify(runs));
     } catch (e) {
@@ -813,7 +867,62 @@ export default function App() {
     getOrCreateInstallationId();
     void sendOrQueueTelemetryPing();
 
+    let cancelled = false;
+    void (async () => {
+      try {
+        await migrateLegacyLocalStorageToIndexedDb();
+        const [snapshot, cachedRuns] = await Promise.all([
+          idbGetMonthlyStatsSummary(),
+          idbGetAllCachedRuns<Run>(),
+        ]);
+        if (cancelled) return;
+        if (snapshot) {
+          setCachedStatsSnapshot(snapshot);
+        }
+        const normalizedCached = cachedRuns
+          .filter(
+            (r) =>
+              r &&
+              typeof r.id === 'string' &&
+              typeof r.date === 'string' &&
+              /^\d{4}-\d{2}-\d{2}$/.test(r.date) &&
+              typeof r.distance === 'number' &&
+              r.distance > 0 &&
+              typeof r.timeSeconds === 'number' &&
+              r.timeSeconds > 0
+          )
+          .map((r) => ({
+            ...r,
+            paceSeconds: r.timeSeconds / r.distance,
+            type: WORKOUT_TYPES.includes(r.type) ? r.type : ('Treino' as const),
+          }));
+
+        hasHydratedIdbRunsRef.current = true;
+        if (normalizedCached.length > 0) {
+          setRuns((prev) => {
+            if (prev.length === 0) return normalizedCached;
+            const merged = new Map<string, Run>();
+            for (const item of normalizedCached) merged.set(item.id, item);
+            for (const item of prev) merged.set(item.id, item);
+            return Array.from(merged.values());
+          });
+        } else if (runsRef.current.length > 0) {
+          void idbReplaceCachedRuns(runsRef.current);
+          void idbSaveMonthlyStatsSummary(runsRef.current).then((snap) => {
+            if (!cancelled) setCachedStatsSnapshot(snap);
+          });
+        }
+      } catch (err) {
+        hasHydratedIdbRunsRef.current = true;
+        console.error(err);
+      }
+      if (!cancelled && typeof window !== 'undefined' && window.navigator.onLine) {
+        void processSyncOutbox();
+      }
+    })();
+
     const handleOnline = () => {
+      void processSyncOutbox();
       void flushPendingTelemetryPings();
       void flushPendingDeletes();
       void syncPendingRuns();
@@ -826,10 +935,13 @@ export default function App() {
       }
       window.addEventListener('online', handleOnline);
       return () => {
+        cancelled = true;
         window.removeEventListener('online', handleOnline);
       };
     }
-    return undefined;
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -1364,6 +1476,9 @@ export default function App() {
       setIsCloudSessionActive(sessionStatus.authenticated);
       setCloudSessionChecked(true);
       setRequirePasswordReset(Boolean(sessionStatus.requirePasswordReset));
+      if (sessionStatus.authenticated) {
+        void fetchMyFriends();
+      }
       if (!remote) return;
       setAthleteMeta((prev) => {
         const merged: AthleteMeta = {
@@ -3140,83 +3255,15 @@ export default function App() {
     setArchivedPlans(prev => prev.filter(p => p.id !== archivedId));
   };
 
-  const stats = useMemo(() => {
-    if (runs.length === 0) {
-      return {
-        weekKm: 0,
-        monthKm: 0,
-        totalKm: 0,
-        avgPace: 0,
-        bestPace: 0,
-        maxDistance: 0,
-        totalRuns: 0,
-        totalElevation: 0,
-        monthElevation: 0,
-      };
+  const segmentedStats = useMemo(() => {
+    if (runs.length > 0) {
+      return computeSegmentedMonthlyStats(runs);
     }
+    return cachedStatsSnapshot ?? computeSegmentedMonthlyStats([]);
+  }, [runs, cachedStatsSnapshot]);
 
-    const now = new Date();
-    const currentMonday = getMonday(now);
-    currentMonday.setHours(0, 0, 0, 0);
-
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth();
-
-    let weekKm = 0;
-    let monthKm = 0;
-    let totalKm = 0;
-    let totalTimeSec = 0;
-    let bestPace = Infinity;
-    let maxDistance = 0;
-    let totalElevation = 0;
-    let monthElevation = 0;
-
-    runs.forEach(r => {
-      const [y, m, d] = r.date.split('-').map(Number);
-      const rDate = new Date(y, m - 1, d);
-
-      totalKm += r.distance;
-      totalTimeSec += r.timeSeconds;
-
-      if (typeof r.elevationGain === 'number' && r.elevationGain > 0) {
-        totalElevation += r.elevationGain;
-      }
-
-      if (r.distance > maxDistance) {
-        maxDistance = r.distance;
-      }
-      if (r.paceSeconds > 0 && r.paceSeconds < bestPace) {
-        bestPace = r.paceSeconds;
-      }
-
-      const rMonday = getMonday(rDate);
-      rMonday.setHours(0, 0, 0, 0);
-      if (rMonday.getTime() === currentMonday.getTime()) {
-        weekKm += r.distance;
-      }
-
-      if (y === currentYear && m - 1 === currentMonth) {
-        monthKm += r.distance;
-        if (typeof r.elevationGain === 'number' && r.elevationGain > 0) {
-          monthElevation += r.elevationGain;
-        }
-      }
-    });
-
-    const avgPace = totalKm > 0 ? totalTimeSec / totalKm : 0;
-
-    return {
-      weekKm,
-      monthKm,
-      totalKm,
-      avgPace,
-      bestPace: bestPace === Infinity ? 0 : bestPace,
-      maxDistance,
-      totalRuns: runs.length,
-      totalElevation: Math.round(totalElevation),
-      monthElevation: Math.round(monthElevation),
-    };
-  }, [runs]);
+  const stats = segmentedStats.all;
+  const activeDashboardStats = segmentedStats[dashboardModality];
 
   const weeklyData = useMemo(() => {
     const weeks: { label: string; km: number; timeSec: number; avgPaceSec: number | null; startTimestamp: number }[] = [];
@@ -3505,6 +3552,8 @@ export default function App() {
   const filteredRuns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = sortedRuns.filter(r => {
+      if (dashboardModality === 'trail' && !isRunTrailModality(r)) return false;
+      if (dashboardModality === 'run' && isRunTrailModality(r)) return false;
       if (historyFilter !== 'Todos' && r.type !== historyFilter) return false;
       if (filterShoeId !== 'all' && r.shoeId !== filterShoeId) return false;
       if (filterStartDate && r.date < filterStartDate) return false;
@@ -3539,7 +3588,7 @@ export default function App() {
       return [...list].sort((a, b) => (b.elevationGain || 0) - (a.elevationGain || 0));
     }
     return list;
-  }, [sortedRuns, historyFilter, filterShoeId, filterStartDate, filterEndDate, searchQuery, sortOption, shoesById]);
+  }, [sortedRuns, dashboardModality, historyFilter, filterShoeId, filterStartDate, filterEndDate, searchQuery, sortOption, shoesById]);
 
   const activePlanRuns = useMemo(() => {
     if (planRunSelectionMode === 'all') return sortedRuns;
@@ -3647,9 +3696,9 @@ export default function App() {
   const weeklyGoalProgress = weeklyGoal > 0 ? Math.min(100, (stats.weekKm / weeklyGoal) * 100) : 0;
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] text-slate-900 pb-28 font-sans selection:bg-blue-600 selection:text-white">
+    <div className="min-h-screen bg-[#f8fafc] dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-28 font-sans selection:bg-blue-600 selection:text-white transition-colors duration-200">
       {/* Header */}
-      <header className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
+      <header className="sticky top-0 z-30 bg-white/85 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shadow-xs transition-colors duration-200">
         <div className="max-w-md mx-auto px-4 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center space-x-2.5 min-w-0">
             <img
@@ -3732,10 +3781,23 @@ export default function App() {
             </button>
             <button
               onClick={() => setIsTutorialOpen(true)}
-              className="p-2 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-colors"
+              className="p-2 text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 rounded-xl transition-colors"
               title={t('nav.guide')}
             >
               <BookOpen className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleQuickTheme}
+              className="p-2 text-slate-500 dark:text-amber-400 hover:text-blue-600 dark:hover:text-amber-300 hover:bg-blue-50 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+              title={resolvedTheme === 'dark' ? 'Alternar para Modo Claro' : 'Alternar para Modo Escuro'}
+              aria-label={resolvedTheme === 'dark' ? 'Alternar para Modo Claro' : 'Alternar para Modo Escuro'}
+            >
+              {resolvedTheme === 'dark' ? (
+                <Sun className="w-5 h-5" />
+              ) : (
+                <Moon className="w-5 h-5" />
+              )}
             </button>
             <button
               type="button"
@@ -4101,67 +4163,136 @@ export default function App() {
               </div>
             </section>
 
+            {/* Segmented Dashboard Modality Switcher (Todos / Run / Trail) */}
+            <section
+              aria-label="Filtro de modalidade do painel"
+              className="bg-white dark:bg-slate-900 rounded-2xl p-1.5 border border-slate-200/80 dark:border-slate-800 shadow-xs grid grid-cols-3 gap-1"
+            >
+              <button
+                type="button"
+                onClick={() => setDashboardModality('all')}
+                aria-pressed={dashboardModality === 'all'}
+                className={`py-2 px-2 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  dashboardModality === 'all'
+                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5 shrink-0" />
+                <span>Todos</span>
+                <span className="text-[10px] opacity-75">({segmentedStats.all.totalRuns})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDashboardModality('run')}
+                aria-pressed={dashboardModality === 'run'}
+                className={`py-2 px-2 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  dashboardModality === 'run'
+                    ? 'bg-orange-500 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-orange-600 dark:hover:text-orange-400'
+                }`}
+              >
+                <RoadIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>Run</span>
+                <span className="text-[10px] opacity-80">({segmentedStats.run.totalRuns})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDashboardModality('trail')}
+                aria-pressed={dashboardModality === 'trail'}
+                className={`py-2 px-2 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  dashboardModality === 'trail'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400'
+                }`}
+              >
+                <Mountain className="w-3.5 h-3.5 shrink-0" />
+                <span>Trail</span>
+                <span className="text-[10px] opacity-80">({segmentedStats.trail.totalRuns})</span>
+              </button>
+            </section>
+
             {/* Dashboard Grid Cards */}
             <section className="grid grid-cols-2 gap-3">
-              <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-sm">
-                <div className="flex items-center space-x-1.5 text-slate-500 mb-1">
-                  <Flame className="w-4 h-4 text-orange-500" />
+              <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+                <div className="flex items-center space-x-1.5 text-slate-500 dark:text-slate-400 mb-1">
+                  <Flame className={`w-4 h-4 ${dashboardModality === 'trail' ? 'text-emerald-500' : 'text-orange-500'}`} />
                   <span className="text-xs font-semibold">{t('stats.thisWeek')}</span>
                 </div>
-                <div className="text-xl font-extrabold text-slate-900">
-                  {formatDistance(stats.weekKm)}
+                <div className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
+                  {formatDistance(activeDashboardStats.weekKm)}
                 </div>
-                <p className="text-[10px] font-medium text-slate-400 mt-0.5">{t('stats.weekRange')}</p>
+                <p className="text-[10px] font-medium text-slate-400 mt-0.5">
+                  {dashboardModality === 'run'
+                    ? 'Asfalto (Run)'
+                    : dashboardModality === 'trail'
+                      ? 'Montanha (Trail)'
+                      : t('stats.weekRange')}
+                </p>
               </div>
 
-              <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-sm">
-                <div className="flex items-center space-x-1.5 text-slate-500 mb-1">
-                  <Clock className="w-4 h-4 text-blue-500" />
+              <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+                <div className="flex items-center space-x-1.5 text-slate-500 dark:text-slate-400 mb-1">
+                  <Clock className={`w-4 h-4 ${dashboardModality === 'trail' ? 'text-emerald-500' : 'text-blue-500'}`} />
                   <span className="text-xs font-semibold">{t('stats.avgPace')}</span>
                 </div>
-                <div className="text-xl font-extrabold text-slate-900">
-                  {formatPace(stats.avgPace)}
+                <div className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
+                  {formatPace(activeDashboardStats.avgPace)}
                 </div>
                 <p className="text-[10px] font-medium text-slate-400 mt-0.5">{t('stats.overallAvg')}</p>
               </div>
 
-              <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-sm">
-                <div className="flex items-center space-x-1.5 text-slate-500 mb-1">
+              <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+                <div className="flex items-center space-x-1.5 text-slate-500 dark:text-slate-400 mb-1">
                   <Trophy className="w-4 h-4 text-amber-500" />
                   <span className="text-xs font-semibold">{t('stats.bestPace')}</span>
                 </div>
-                <div className="text-xl font-extrabold text-slate-900">
-                  {formatPace(stats.bestPace)}
+                <div className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
+                  {formatPace(activeDashboardStats.bestPace)}
                 </div>
                 <p className="text-[10px] font-medium text-slate-400 mt-0.5">{t('stats.personalRecord')}</p>
               </div>
 
-              <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-sm">
-                <div className="flex items-center space-x-1.5 text-slate-500 mb-1">
-                  <TrendingUp className="w-4 h-4 text-emerald-500" />
+              <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+                <div className="flex items-center space-x-1.5 text-slate-500 dark:text-slate-400 mb-1">
+                  <TrendingUp className={`w-4 h-4 ${dashboardModality === 'run' ? 'text-orange-500' : 'text-emerald-500'}`} />
                   <span className="text-xs font-semibold">{t('stats.totalOverall')}</span>
                 </div>
-                <div className="text-xl font-extrabold text-slate-900">
-                  {formatDistance(stats.totalKm)}
+                <div className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
+                  {formatDistance(activeDashboardStats.totalKm)}
                 </div>
-                <p className="text-[10px] font-medium text-slate-400 mt-0.5">{t('stats.runsCount', { count: stats.totalRuns })}</p>
+                <p className="text-[10px] font-medium text-slate-400 mt-0.5">{t('stats.runsCount', { count: activeDashboardStats.totalRuns })}</p>
               </div>
 
-              <div className="col-span-2 bg-white rounded-3xl p-4 border border-slate-200/80 shadow-sm flex items-center justify-between gap-3">
+              <div className={`col-span-2 bg-white dark:bg-slate-900 rounded-3xl p-4 border shadow-sm flex items-center justify-between gap-3 ${
+                dashboardModality === 'trail'
+                  ? 'border-emerald-300/80 dark:border-emerald-700/70'
+                  : 'border-slate-200/80 dark:border-slate-800'
+              }`}>
                 <div className="flex items-center space-x-3">
-                  <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                  <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                    dashboardModality === 'trail'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                  }`}>
                     <Mountain className="w-5 h-5" />
                   </div>
                   <div>
-                    <span className="text-xs font-semibold text-slate-500 block">{t('stats.elevation')}</span>
-                    <div className="text-xl font-extrabold text-slate-900 leading-tight">
-                      +{stats.totalElevation.toLocaleString(currentLang)} m
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block">
+                      {dashboardModality === 'trail' ? 'Altimetria Acumulada Trail (D+)' : t('stats.elevation')}
+                    </span>
+                    <div className="text-xl font-extrabold text-slate-900 dark:text-slate-100 leading-tight">
+                      +{activeDashboardStats.totalElevation.toLocaleString(currentLang)} m
                     </div>
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2.5 py-1 rounded-full">
-                    {t('stats.monthPrefix')}: +{stats.monthElevation.toLocaleString(currentLang)} m
+                  <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${
+                    dashboardModality === 'trail'
+                      ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
+                      : 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border-indigo-100 dark:border-indigo-800'
+                  }`}>
+                    {t('stats.monthPrefix')}: +{activeDashboardStats.monthElevation.toLocaleString(currentLang)} m
                   </span>
                 </div>
               </div>
@@ -5006,6 +5137,7 @@ export default function App() {
             athleteName={athleteMeta.name || stravaAthlete?.name || ''}
             athleteAvatarUrl={athleteAvatarUrl}
             isProfileComplete={isAthleteProfileComplete(athleteMeta)}
+            isCloudSessionActive={isCloudSessionActive}
             monthlyGoal={monthlyGoal}
             weeklyGoal={weeklyGoal}
             monthKm={stats.monthKm}

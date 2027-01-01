@@ -22,15 +22,19 @@ import {
   LogIn,
   LogOut,
   Mail,
+  Monitor,
+  Moon,
   Move,
   RotateCcw,
   Share2,
+  Sun,
   Trash2,
   User,
   UserPlus,
   X,
   ZoomIn,
 } from 'lucide-react';
+import { useThemePreference, type ThemePreference } from '../lib/theme';
 import {
   auth,
   hasFirebaseGoogleProvider,
@@ -103,6 +107,7 @@ export default function AthleteProfileModal({
 }: AthleteProfileModalProps) {
   const { t, i18n } = useTranslation();
   const currentLang = normalizeAppLanguage(i18n.resolvedLanguage || i18n.language);
+  const { theme: themePref, setTheme: setThemePref } = useThemePreference();
 
   // Mode: email registration vs direct in-app (CPF+password) vs returning login vs password reset
   const [authMode, setAuthMode] = useState<'profile' | 'direct' | 'login' | 'reset'>(
@@ -1839,6 +1844,53 @@ export default function AthleteProfileModal({
                       )}
                     </>
                   )}
+                </div>
+              </div>
+
+              {/* Theme Appearance Selector (Light / Dark / System) */}
+              <div className="w-full rounded-2xl border border-slate-700/80 bg-[#162040] p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {themePref === 'light' ? (
+                      <Sun className="w-4 h-4 text-amber-400 shrink-0" />
+                    ) : themePref === 'dark' ? (
+                      <Moon className="w-4 h-4 text-indigo-300 shrink-0" />
+                    ) : (
+                      <Monitor className="w-4 h-4 text-emerald-400 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-white">Aparência do Aplicativo</p>
+                      <p className="text-[10px] text-slate-400">Escolha entre Modo Claro, Escuro ou Automático</p>
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Tema do aplicativo">
+                  {(
+                    [
+                      { id: 'light', label: 'Claro', Icon: Sun },
+                      { id: 'dark', label: 'Escuro', Icon: Moon },
+                      { id: 'system', label: 'Automático', Icon: Monitor },
+                    ] as Array<{ id: ThemePreference; label: string; Icon: React.ComponentType<{ className?: string }> }>
+                  ).map(({ id, label, Icon }) => {
+                    const active = themePref === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => setThemePref(id)}
+                        className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 border transition-all cursor-pointer ${
+                          active
+                            ? 'bg-amber-400 text-[#0f172a] border-amber-300 shadow-xs'
+                            : 'bg-[#0b1022] text-slate-300 border-slate-700 hover:border-slate-500 hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

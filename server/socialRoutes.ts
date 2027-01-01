@@ -6,6 +6,7 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import { dbQuery, isDbConfigured } from './db.ts';
+import { isAllowedRequestOrigin } from './oauthHelpers.ts';
 import {
   requireSessionUser,
   resolveSessionUser,
@@ -13,6 +14,99 @@ import {
 } from './sessionAuth.ts';
 
 const SAFE_USER_ID_RE = /^[a-zA-Z0-9_.:-]{2,128}$/;
+
+const PUBLIC_NAME_EXPR = `COALESCE(
+  NULLIF(TRIM(u.name), ''),
+  NULLIF(
+    TRIM(
+      split_part(TRIM(COALESCE(u.full_name, '')), ' ', 1) ||
+      CASE
+        WHEN split_part(TRIM(COALESCE(u.full_name, '')), ' ', 2) <> ''
+        THEN ' ' || split_part(TRIM(COALESCE(u.full_name, '')), ' ', 2)
+        ELSE ''
+      END
+    ),
+    ''
+  )
+)`;
+
+let legacyFriendshipsMigrated = false;
+
+async function ensureLegacyFriendshipsMigrated(): Promise<void> {
+  if (legacyFriendshipsMigrated || !isDbConfigured()) return;
+  try {
+    await dbQuery(
+      `INSERT INTO user_friends (user_id, friend_user_id, created_at)
+       SELECT user_id, friend_id, created_at
+       FROM user_friendships
+       ON CONFLICT (user_id, friend_user_id) DO NOTHING`
+    );
+    legacyFriendshipsMigrated = true;
+  } catch {
+    // Legacy table may not exist in fresh databases; safe to mark done
+    legacyFriendshipsMigrated = true;
+  }
+}
+
+function isTrustedSocialMutation(req: Request): boolean {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    return true;
+  }
+  if (req.headers['x-requested-with'] === 'XMLHttpRequest') {
+    return true;
+  }
+  return isAllowedRequestOrigin(req.headers.origin, req);
+}
+
+async function queryUserFriendsList(userId: string): Promise<{
+  friendIds: string[];
+  friends: Array<{
+    id: string;
+    name: string;
+    avatarUrl?: string;
+    runsCount: number;
+    isFriend: boolean;
+    since: string;
+  }>;
+}> {
+  await ensureLegacyFriendshipsMigrated();
+
+  const rows = await dbQuery<{
+    id: string;
+    display_name: string | null;
+    profile_picture: string | null;
+    created_at: string;
+    runs_count: number;
+  }>(
+    `SELECT
+       u.id,
+       ${PUBLIC_NAME_EXPR} AS display_name,
+       u.profile_picture,
+       uf.created_at,
+       (
+         (SELECT COUNT(*) FROM cloud_runs cr WHERE cr.user_id = u.id) +
+         (SELECT COUNT(*) FROM runs sr WHERE sr.user_id = u.id)
+       )::int AS runs_count
+     FROM user_friends uf
+     INNER JOIN users u ON u.id = uf.friend_user_id
+     WHERE uf.user_id = $1
+     ORDER BY uf.created_at DESC`,
+    [userId]
+  );
+
+  return {
+    friendIds: rows.rows.map((r) => r.id),
+    friends: rows.rows.map((r) => ({
+      id: r.id,
+      name: getPublicDisplayName(r.display_name),
+      avatarUrl: r.profile_picture || undefined,
+      runsCount: Number(r.runs_count) || 0,
+      isFriend: true,
+      since: r.created_at,
+    })),
+  };
+}
 
 export interface RealtimeSocialNotification {
   id: string;
@@ -143,20 +237,7 @@ export function registerSocialRoutes(app: Express): void {
         .filter(Boolean)
         .slice(0, 5);
 
-      const publicNameExpr = `COALESCE(
-        NULLIF(TRIM(u.name), ''),
-        NULLIF(
-          TRIM(
-            split_part(TRIM(COALESCE(u.full_name, '')), ' ', 1) ||
-            CASE
-              WHEN split_part(TRIM(COALESCE(u.full_name, '')), ' ', 2) <> ''
-              THEN ' ' || split_part(TRIM(COALESCE(u.full_name, '')), ' ', 2)
-              ELSE ''
-            END
-          ),
-          ''
-        )
-      )`;
+      const publicNameExpr = PUBLIC_NAME_EXPR;
 
       const normalizedNameExpr = `translate(
         lower(${publicNameExpr}),
@@ -205,11 +286,12 @@ export function registerSocialRoutes(app: Express): void {
 
       let friendSet = new Set<string>();
       if (caller) {
-        const friendRows = await dbQuery<{ friend_id: string }>(
-          'SELECT friend_id FROM user_friendships WHERE user_id = $1',
+        await ensureLegacyFriendshipsMigrated();
+        const friendRows = await dbQuery<{ friend_user_id: string }>(
+          'SELECT friend_user_id FROM user_friends WHERE user_id = $1',
           [caller.id]
         );
-        friendSet = new Set(friendRows.rows.map((r) => r.friend_id));
+        friendSet = new Set(friendRows.rows.map((r) => r.friend_user_id));
       }
 
       return res.json({
@@ -230,8 +312,9 @@ export function registerSocialRoutes(app: Express): void {
     }
   });
 
-  // GET /api/social/friends - List authenticated user's friends (Google or Strava session)
+  // GET /api/social/friends - List authenticated user's persisted friends from PostgreSQL (Google, Direct App, or Strava session)
   app.get('/api/social/friends', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     if (!isDbConfigured()) {
       return res.json({ currentUserId: null, friendIds: [], friends: [] });
     }
@@ -242,50 +325,26 @@ export function registerSocialRoutes(app: Express): void {
         return res.status(401).json({ error: 'Não autenticado.' });
       }
 
-      const rows = await dbQuery<{
-        id: string;
-        name: string | null;
-        profile_picture: string | null;
-        created_at: string;
-        runs_count: number;
-      }>(
-        `SELECT
-           u.id,
-           u.name,
-           u.profile_picture,
-           uf.created_at,
-           (
-             (SELECT COUNT(*) FROM cloud_runs cr WHERE cr.user_id = u.id) +
-             (SELECT COUNT(*) FROM runs sr WHERE sr.user_id = u.id)
-           )::int AS runs_count
-         FROM user_friendships uf
-         INNER JOIN users u ON u.id = uf.friend_id
-         WHERE uf.user_id = $1
-         ORDER BY uf.created_at DESC`,
-        [currentUser.id]
-      );
-
+      const { friendIds, friends } = await queryUserFriendsList(currentUser.id);
       return res.json({
         currentUserId: currentUser.id,
-        friendIds: rows.rows.map((r) => r.id),
-        friends: rows.rows.map((r) => ({
-          id: r.id,
-          name: getPublicDisplayName(r.name),
-          avatarUrl: r.profile_picture || undefined,
-          runsCount: Number(r.runs_count) || 0,
-          isFriend: true,
-          since: r.created_at,
-        })),
+        friendIds,
+        friends,
       });
     } catch {
       return res.status(500).json({ error: 'Não foi possível carregar sua lista de amigos.' });
     }
   });
 
-  // POST /api/social/friends/toggle - Add or remove a friend (Google or Strava session) + real-time notification
+  // POST /api/social/friends/toggle - Add or remove a friend in PostgreSQL user_friends + real-time notification
   app.post('/api/social/friends/toggle', requireSessionUser, async (req: SessionAuthRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     if (!isDbConfigured()) {
       return res.status(503).json({ error: 'Banco de dados indisponível.' });
+    }
+
+    if (!isTrustedSocialMutation(req)) {
+      return res.status(403).json({ error: 'Origem da requisição não autorizada.' });
     }
 
     try {
@@ -295,37 +354,49 @@ export function registerSocialRoutes(app: Express): void {
       }
 
       const body = (req.body || {}) as Record<string, unknown>;
-      const friendId = typeof body['friendId'] === 'string' ? body['friendId'].trim() : '';
-      if (!SAFE_USER_ID_RE.test(friendId) || friendId === currentUser.id) {
+      const targetUserId =
+        typeof body['targetUserId'] === 'string' && body['targetUserId'].trim()
+          ? body['targetUserId'].trim()
+          : typeof body['friendId'] === 'string'
+            ? body['friendId'].trim()
+            : '';
+      if (!SAFE_USER_ID_RE.test(targetUserId) || targetUserId === currentUser.id) {
         return res.status(400).json({ error: 'Atleta inválido para amizade.' });
       }
 
       const targetCheck = await dbQuery<{ id: string }>(
         'SELECT id FROM users WHERE id = $1 LIMIT 1',
-        [friendId]
+        [targetUserId]
       );
       if (targetCheck.rows.length === 0) {
         return res.status(404).json({ error: 'Atleta não encontrado.' });
       }
 
-      const existing = await dbQuery<{ friend_id: string }>(
-        'SELECT friend_id FROM user_friendships WHERE user_id = $1 AND friend_id = $2 LIMIT 1',
-        [currentUser.id, friendId]
+      await ensureLegacyFriendshipsMigrated();
+
+      const existing = await dbQuery<{ friend_user_id: string }>(
+        'SELECT friend_user_id FROM user_friends WHERE user_id = $1 AND friend_user_id = $2 LIMIT 1',
+        [currentUser.id, targetUserId]
       );
 
       let isNowFriend = false;
       if (existing.rows.length > 0) {
         await dbQuery(
-          'DELETE FROM user_friendships WHERE user_id = $1 AND friend_id = $2',
-          [currentUser.id, friendId]
+          'DELETE FROM user_friends WHERE user_id = $1 AND friend_user_id = $2',
+          [currentUser.id, targetUserId]
         );
+        // Keep legacy table clean if it exists
+        await dbQuery(
+          'DELETE FROM user_friendships WHERE user_id = $1 AND friend_id = $2',
+          [currentUser.id, targetUserId]
+        ).catch(() => {});
         isNowFriend = false;
       } else {
         await dbQuery(
-          `INSERT INTO user_friendships (user_id, friend_id, status)
-           VALUES ($1, $2, 'accepted')
-           ON CONFLICT (user_id, friend_id) DO NOTHING`,
-          [currentUser.id, friendId]
+          `INSERT INTO user_friends (user_id, friend_user_id)
+           VALUES ($1, $2)
+           ON CONFLICT (user_id, friend_user_id) DO NOTHING`,
+          [currentUser.id, targetUserId]
         );
         isNowFriend = true;
 
@@ -336,12 +407,12 @@ export function registerSocialRoutes(app: Express): void {
           `INSERT INTO social_notifications (id, recipient_user_id, actor_user_id, actor_name, actor_avatar_url, type)
            VALUES ($1, $2, $3, $4, $5, 'friend_added')
            RETURNING created_at`,
-          [notifId, friendId, currentUser.id, actorName, actorAvatarUrl]
+          [notifId, targetUserId, currentUser.id, actorName, actorAvatarUrl]
         );
 
-        broadcastSocialNotification(friendId, {
+        broadcastSocialNotification(targetUserId, {
           id: notifId,
-          recipientUserId: friendId,
+          recipientUserId: targetUserId,
           actorUserId: currentUser.id,
           actorName,
           actorAvatarUrl,
@@ -351,15 +422,13 @@ export function registerSocialRoutes(app: Express): void {
         });
       }
 
-      const allFriends = await dbQuery<{ friend_id: string }>(
-        'SELECT friend_id FROM user_friendships WHERE user_id = $1',
-        [currentUser.id]
-      );
+      const { friendIds, friends } = await queryUserFriendsList(currentUser.id);
 
       return res.json({
         success: true,
         isFriend: isNowFriend,
-        friendIds: allFriends.rows.map((r) => r.friend_id),
+        friendIds,
+        friends,
       });
     } catch {
       return res.status(500).json({ error: 'Não foi possível atualizar a amizade.' });
@@ -397,8 +466,9 @@ export function registerSocialRoutes(app: Express): void {
       let isFriend = false;
 
       if (caller && !isOwn) {
-        const friendCheck = await dbQuery<{ friend_id: string }>(
-          'SELECT friend_id FROM user_friendships WHERE user_id = $1 AND friend_id = $2 LIMIT 1',
+        await ensureLegacyFriendshipsMigrated();
+        const friendCheck = await dbQuery<{ friend_user_id: string }>(
+          'SELECT friend_user_id FROM user_friends WHERE user_id = $1 AND friend_user_id = $2 LIMIT 1',
           [caller.id, target.id]
         );
         isFriend = friendCheck.rows.length > 0;

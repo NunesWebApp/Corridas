@@ -96,6 +96,7 @@ export interface FeedTabProps {
   athleteName: string;
   athleteAvatarUrl?: string | null;
   isProfileComplete?: boolean;
+  isCloudSessionActive?: boolean;
   monthlyGoal: number;
   weeklyGoal: number;
   monthKm: number;
@@ -442,6 +443,7 @@ export default function FeedTab({
   athleteName,
   athleteAvatarUrl,
   isProfileComplete,
+  isCloudSessionActive,
   monthlyGoal,
   weeklyGoal,
   monthKm,
@@ -476,6 +478,8 @@ export default function FeedTab({
   const [myCloudUserId, setMyCloudUserId] = useState<string | null>(null);
   const [cloudAuthChecked, setCloudAuthChecked] = useState(false);
   const [friendIds, setFriendIds] = useState<string[]>(() => getStoredFriends());
+  const [friendsList, setFriendsList] = useState<PublicAthleteSummary[]>([]);
+  const [showFriendsModal, setShowFriendsModal] = useState(false);
   const [togglingFriendId, setTogglingFriendId] = useState<string | null>(null);
   const [viewsList, setViewsList] = useState<FeedViewerRecord[]>(() => getFeedViews());
   const [showViewsModal, setShowViewsModal] = useState(false);
@@ -526,12 +530,30 @@ export default function FeedTab({
     setMyCloudUserId(friendsRes.currentUserId ?? null);
     setCloudAuthChecked(true);
     setFriendIds(friendsRes.friendIds);
+    setFriendsList(friendsRes.friends);
+    const friendSet = new Set(friendsRes.friendIds);
+    directoryAthletesRef.current = directoryAthletesRef.current.map((u) => ({
+      ...u,
+      isFriend: friendSet.has(u.id),
+    }));
+    setDirectoryAthletes((prev) => prev.map((u) => ({ ...u, isFriend: friendSet.has(u.id) })));
+    setSearchResults((prev) => prev.map((u) => ({ ...u, isFriend: friendSet.has(u.id) })));
+    setViewingAthleteFeed((prev) =>
+      prev ? { ...prev, isFriend: friendSet.has(prev.athlete.id) } : prev
+    );
     setViewsList(viewsRes);
     setNotifications(notifsRes.notifications);
     for (const n of notifsRes.notifications) {
       seenNotifIdsRef.current.add(n.id);
     }
   }, []);
+
+  // Re-sync friends and directory immediately whenever cloud session changes (Direct App, Strava, or Google)
+  useEffect(() => {
+    if (isCloudSessionActive === undefined) return;
+    void syncSocialState();
+    setSearchRefreshTick((t) => t + 1);
+  }, [isCloudSessionActive, syncSocialState]);
 
   useEffect(() => {
     void syncRemoteInteractions();
@@ -733,15 +755,26 @@ export default function FeedTab({
           showTimedAlert({
             message:
               res.error ||
-              'Entre com sua conta Google ou conecte o Strava para adicionar amigos.',
+              'Entre na sua conta (Google, Strava ou Cadastro Direto) para adicionar amigos.',
             requiresAuth: res.requiresAuth,
           });
           return;
         }
+        const nextSet = new Set(res.friendIds);
         setFriendIds(res.friendIds);
-        setSearchResults((prev) =>
-          prev.map((u) => (u.id === targetId ? { ...u, isFriend: res.isFriend } : u))
-        );
+        if (Array.isArray(res.friends)) {
+          setFriendsList(res.friends);
+        } else {
+          void fetchMyFriends().then((f) => {
+            if (f.ok) setFriendsList(f.friends);
+          });
+        }
+        directoryAthletesRef.current = directoryAthletesRef.current.map((u) => ({
+          ...u,
+          isFriend: nextSet.has(u.id),
+        }));
+        setDirectoryAthletes((prev) => prev.map((u) => ({ ...u, isFriend: nextSet.has(u.id) })));
+        setSearchResults((prev) => prev.map((u) => ({ ...u, isFriend: nextSet.has(u.id) })));
         setViewingAthleteFeed((prev) =>
           prev && prev.athlete.id === targetId ? { ...prev, isFriend: res.isFriend } : prev
         );
@@ -1328,6 +1361,29 @@ export default function FeedTab({
           <button
             type="button"
             onClick={() => {
+              setShowFriendsModal(true);
+              void fetchMyFriends().then((res) => {
+                if (res.ok) {
+                  setFriendIds(res.friendIds);
+                  setFriendsList(res.friends);
+                }
+              });
+            }}
+            className={`flex items-center gap-1.5 px-3 py-2.5 border rounded-2xl text-xs font-bold shrink-0 cursor-pointer transition-colors ${
+              showFriendsModal
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+            title="Meus amigos"
+            aria-label="Meus amigos"
+          >
+            <UserCheck className="w-4 h-4 text-emerald-600" />
+            <span className="tabular-nums">{friendIds.length}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setIsSearchOpen((prev) => !prev);
               setSearchRefreshTick((t) => t + 1);
             }}
@@ -1423,7 +1479,7 @@ export default function FeedTab({
               <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
                 {searchResults.map((athlete) => {
                   const isSelf = Boolean(athlete.isSelf || (myCloudUserId && athlete.id === myCloudUserId));
-                  const isFriendNow = friendIds.includes(athlete.id) || athlete.isFriend;
+                  const isFriendNow = cloudAuthChecked ? friendIds.includes(athlete.id) : (friendIds.includes(athlete.id) || athlete.isFriend);
                   const busy = togglingFriendId === athlete.id;
                   return (
                     <div
@@ -1549,12 +1605,12 @@ export default function FeedTab({
                 )
               }
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-colors shrink-0 cursor-pointer disabled:opacity-60 ${
-                friendIds.includes(viewingAthleteFeed.athlete.id) || viewingAthleteFeed.isFriend
+                (cloudAuthChecked ? friendIds.includes(viewingAthleteFeed.athlete.id) : viewingAthleteFeed.isFriend)
                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
                   : 'bg-blue-600 text-white hover:bg-blue-700'
               }`}
             >
-              {friendIds.includes(viewingAthleteFeed.athlete.id) || viewingAthleteFeed.isFriend ? (
+              {(cloudAuthChecked ? friendIds.includes(viewingAthleteFeed.athlete.id) : viewingAthleteFeed.isFriend) ? (
                 <>
                   <UserCheck className="w-3.5 h-3.5" />
                   <span>Amigos</span>
@@ -2272,6 +2328,129 @@ export default function FeedTab({
           <Check className="w-3.5 h-3.5 text-blue-600" />
           <span>{t('feed.loadMore', { count: filteredItems.length - visibleCount })}</span>
         </button>
+      )}
+
+      {/* Modal: Meus Amigos Persistidos no Banco */}
+      {showFriendsModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in"
+          onClick={() => setShowFriendsModal(false)}
+        >
+          <div
+            className="bg-white rounded-t-3xl sm:rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-slate-200/80"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-emerald-600" />
+                <span>Meus Amigos ({friendsList.length})</span>
+              </h3>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void fetchMyFriends().then((res) => {
+                      if (res.ok) {
+                        setFriendIds(res.friendIds);
+                        setFriendsList(res.friends);
+                      }
+                    });
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-blue-600 rounded-xl cursor-pointer"
+                  aria-label="Atualizar lista de amigos"
+                  title="Atualizar"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFriendsModal(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl cursor-pointer"
+                  aria-label="Fechar"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
+              {friendsList.length === 0 ? (
+                <div className="text-center py-6 space-y-2">
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    Você ainda não adicionou nenhum amigo. Use a busca de atletas para encontrar corredores e adicioná-los!
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowFriendsModal(false);
+                      setIsSearchOpen(true);
+                      setSearchRefreshTick((t) => t + 1);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>Buscar atletas</span>
+                  </button>
+                </div>
+              ) : (
+                friendsList.map((friend) => {
+                  const busy = togglingFriendId === friend.id;
+                  return (
+                    <div
+                      key={friend.id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-slate-50 border border-slate-100"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowFriendsModal(false);
+                          void handleOpenAthleteFeed(friend.id);
+                        }}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <AvatarCircle
+                          avatarUrl={friend.avatarUrl}
+                          name={friend.name}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-800 truncate">
+                            {friend.name}
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            {friend.runsCount}{' '}
+                            {friend.runsCount === 1 ? 'corrida sincronizada' : 'corridas sincronizadas'}
+                          </p>
+                        </div>
+                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowFriendsModal(false);
+                            void handleOpenAthleteFeed(friend.id);
+                          }}
+                          className="px-2 py-1 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer"
+                        >
+                          Ver Feed
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleToggleFriend(friend.id, friend.name)}
+                          className="px-2 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                          title="Remover amigo"
+                        >
+                          {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Remover'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Modal: Quem Visualizou Seu Feed */}

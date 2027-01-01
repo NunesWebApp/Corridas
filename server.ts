@@ -14,6 +14,7 @@ import { registerSocialRoutes } from './server/socialRoutes.ts';
 import { registerLocalAuthRoutes } from './server/localAuthRoutes.ts';
 import { registerSponsorMetricsRoutes } from './server/sponsorMetricsRoutes.ts';
 import { registerWorkoutFocusPlanRoutes } from './server/workoutFocusPlanRoutes.ts';
+import { registerSportsRoutes } from './server/sportsRoutes.ts';
 import { buildRecentHistoryCalibration } from './server/trainingHistorySummary.ts';
 import { closePool } from './src/db/index.ts';
 
@@ -1158,6 +1159,29 @@ function generateLocalPlan(profile: any, runs: RunRecord[]) {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+
+  // Redirecionamento permanente (301) de qualquer domínio ai.studio (ex: corridas-de-ruas.ai.studio) para o domínio oficial
+  app.use((req, res, next) => {
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase()
+      .replace(/:\d+$/, '');
+
+    if (rawHost === 'ai.studio' || rawHost.endsWith('.ai.studio')) {
+      const safePath = '/' + String(req.originalUrl || '/').replace(/^[\\/]+/, '');
+      try {
+        const target = new URL(safePath, 'https://corridas-de-rua.app');
+        if (target.origin === 'https://corridas-de-rua.app') {
+          return res.redirect(301, target.toString());
+        }
+      } catch {
+        return res.redirect(301, 'https://corridas-de-rua.app/');
+      }
+    }
+    return next();
+  });
+
   app.use(cookieParser());
   app.use(express.json({ limit: '2mb' }));
   app.get('/api/health', (_req, res) => {
@@ -1174,6 +1198,7 @@ async function startServer() {
   registerLocalAuthRoutes(app);
   registerSponsorMetricsRoutes(app);
   registerWorkoutFocusPlanRoutes(app);
+  registerSportsRoutes(app);
 
   let aiClient: GoogleGenAI | null = null;
   let aiClientKey = '';

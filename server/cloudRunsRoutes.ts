@@ -19,6 +19,7 @@ import {
   sanitizeRunRecord,
   type DeduplicationCandidate,
 } from './runDeduplication.ts';
+import { recalculateUserShoesKm } from './sportsRoutes.ts';
 
 const MAX_BATCH = 500;
 
@@ -177,6 +178,7 @@ export function registerCloudRunsRoutes(app: Express): void {
       }
 
       const savedCount = await upsertCloudRunsForUser(user.id, toInsertOrUpdate);
+      await recalculateUserShoesKm(user.id);
       const runs = await getCloudRunsForFirebaseUid(uid);
       res.json({ savedCount, runs, duplicates });
     } catch (error) {
@@ -198,6 +200,7 @@ export function registerCloudRunsRoutes(app: Express): void {
       const email = req.user!.email ?? null;
       const user = await getOrCreateFirebaseUser(uid, email);
       await deleteCloudRunForUser(user.id, runId);
+      await recalculateUserShoesKm(user.id);
       res.json({ ok: true });
     } catch (error) {
       console.error('Failed to delete cloud run:', error);

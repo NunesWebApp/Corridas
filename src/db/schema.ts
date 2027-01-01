@@ -13,6 +13,7 @@ import {
   jsonb,
   pgTable,
   primaryKey,
+  real,
   serial,
   text,
   timestamp,
@@ -67,6 +68,27 @@ export const sessions = pgTable(
   (table) => [index('idx_sessions_expires_at').on(table.expiresAt)]
 );
 
+export const shoes = pgTable(
+  'shoes',
+  {
+    id: serial('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    brand: text('brand').notNull(),
+    model: text('model').notNull(),
+    maxKm: real('max_km').default(600).notNull(),
+    currentKm: real('current_km').default(0).notNull(),
+    category: text('category')
+      .$type<'Rodagem' | 'Prova' | 'Trilha' | 'Pista'>()
+      .default('Rodagem')
+      .notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_shoes_user_active').on(table.userId, table.isActive)]
+);
+
 export const runs = pgTable(
   'runs',
   {
@@ -92,11 +114,100 @@ export const runs = pgTable(
     summaryPolyline: text('summary_polyline'),
     stravaUrl: text('strava_url').notNull(),
     source: text('source').notNull().default('strava_api'),
+    modality: text('modality').$type<'run' | 'trail'>().default('run'),
+    elevationGainM: real('elevation_gain_m'),
+    tss: real('tss'),
+    acwrRatio: real('acwr_ratio'),
+    cadenceAvg: integer('cadence_avg'),
+    strideLengthCm: real('stride_length_cm'),
+    groundContactTimeMs: integer('ground_contact_time_ms'),
+    verticalOscillationCm: real('vertical_oscillation_cm'),
+    shoeId: integer('shoe_id').references(() => shoes.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('runs_user_id_strava_activity_id_key').on(table.userId, table.stravaActivityId),
     index('idx_runs_user_date').on(table.userId, table.date),
+    index('idx_runs_user_modality').on(table.userId, table.modality),
+  ]
+);
+
+export const athleteBiometrics = pgTable(
+  'athlete_biometrics',
+  {
+    id: serial('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    weightKg: real('weight_kg'),
+    bodyFatPct: real('body_fat_pct'),
+    restingHr: integer('resting_hr'),
+    maxHr: integer('max_hr'),
+    vo2MaxEst: real('vo2_max_est'),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_athlete_biometrics_user_recorded').on(table.userId, table.recordedAt)]
+);
+
+export const athleteZones = pgTable(
+  'athlete_zones',
+  {
+    id: serial('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    modality: text('modality').$type<'run' | 'trail'>().default('run').notNull(),
+    z1Hr: text('z1_hr'),
+    z2Hr: text('z2_hr'),
+    z3Hr: text('z3_hr'),
+    z4Hr: text('z4_hr'),
+    z5Hr: text('z5_hr'),
+    z1Pace: text('z1_pace'),
+    z2Pace: text('z2_pace'),
+    z3Pace: text('z3_pace'),
+    z4Pace: text('z4_pace'),
+    z5Pace: text('z5_pace'),
+    thresholdPaceSeconds: integer('threshold_pace_seconds'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('athlete_zones_user_modality_key').on(table.userId, table.modality)]
+);
+
+export const activityStreams = pgTable('activity_streams', {
+  id: serial('id').primaryKey(),
+  runId: text('run_id')
+    .notNull()
+    .unique()
+    .references(() => runs.id, { onDelete: 'cascade' }),
+  latLngJson: jsonb('lat_lng_json'),
+  altitudeJson: jsonb('altitude_json'),
+  heartrateJson: jsonb('heartrate_json'),
+  paceJson: jsonb('pace_json'),
+  timeOffsetsJson: jsonb('time_offsets_json'),
+});
+
+export const prescribedWorkouts = pgTable(
+  'prescribed_workouts',
+  {
+    id: serial('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    modality: text('modality').$type<'run' | 'trail'>().default('run').notNull(),
+    date: timestamp('date', { withTimezone: true }).notNull(),
+    workoutType: text('workout_type').notNull(),
+    targetDistanceKm: real('target_distance_km'),
+    targetPace: text('target_pace'),
+    targetHrZone: text('target_hr_zone'),
+    matchedRunId: text('matched_run_id').references(() => runs.id, { onDelete: 'set null' }),
+    complianceScorePct: integer('compliance_score_pct'),
+  },
+  (table) => [
+    index('idx_prescribed_workouts_user_modality_date').on(
+      table.userId,
+      table.modality,
+      table.date
+    ),
   ]
 );
 
@@ -255,7 +366,7 @@ export const feedComments = pgTable(
   (table) => [index('idx_feed_comments_item_created').on(table.feedItemId, table.createdAt)]
 );
 
-// Tabela de Amizades / Conexões
+// Tabela de Amizades / Conexões (legada, mantida para migração segura sem perda de dados)
 export const userFriendships = pgTable(
   'user_friendships',
   {
@@ -271,6 +382,25 @@ export const userFriendships = pgTable(
   (table) => [
     primaryKey({ columns: [table.userId, table.friendId] }),
     index('idx_user_friendships_friend_id').on(table.friendId),
+  ]
+);
+
+// Tabela Oficial de Amigos persistidos no PostgreSQL
+export const userFriends = pgTable(
+  'user_friends',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    friendUserId: text('friend_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.friendUserId] }),
+    index('idx_user_friends_user_id').on(table.userId),
+    index('idx_user_friends_friend_user_id').on(table.friendUserId),
   ]
 );
 

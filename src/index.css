@@ -1,4 +1,89 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Semantic Light / Dark theme tokens ensuring high contrast outdoors (light) and sleek readability (dark) */
+:root {
+  --surface-page: #f8fafc;
+  --surface-card: #ffffff;
+  --surface-subtle: #f1f5f9;
+  --border-subtle: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --accent-run: #f97316;
+  --accent-trail: #10b981;
+}
+
+.dark {
+  --surface-page: #020617;
+  --surface-card: #0f172a;
+  --surface-subtle: #1e293b;
+  --border-subtle: #1e293b;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --accent-run: #fb923c;
+  --accent-trail: #34d399;
+}
+
+/* Automatic high-contrast dark surface harmonization for secondary cards, modals, inputs & zone charts */
+.dark body {
+  background-color: var(--surface-page);
+  color: var(--text-primary);
+}
+
+.dark .bg-white {
+  background-color: #0f172a;
+}
+
+.dark .bg-white\/85 {
+  background-color: rgba(15, 23, 42, 0.88);
+}
+
+.dark .bg-\[\#f8fafc\],
+.dark .bg-slate-50,
+.dark .bg-slate-50\/80 {
+  background-color: #162033;
+}
+
+.dark .bg-slate-100,
+.dark .bg-slate-100\/80 {
+  background-color: #1e293b;
+}
+
+.dark .bg-slate-200,
+.dark .bg-slate-200\/70 {
+  background-color: #1e293b;
+}
+
+.dark .border-slate-100,
+.dark .border-slate-200,
+.dark .border-slate-200\/80,
+.dark .border-slate-200\/90,
+.dark .border-slate-200\/70 {
+  border-color: rgba(51, 65, 85, 0.78);
+}
+
+.dark .text-slate-900,
+.dark .text-slate-800 {
+  color: #f1f5f9;
+}
+
+.dark .text-slate-700 {
+  color: #cbd5e1;
+}
+
+.dark .text-slate-600 {
+  color: #94a3b8;
+}
+
+.dark .text-slate-500 {
+  color: #94a3b8;
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]),
+.dark select,
+.dark textarea {
+  color-scheme: dark;
+}
 
 @keyframes app-fade-in {
   from { opacity: 0; }

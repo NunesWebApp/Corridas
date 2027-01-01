@@ -145,10 +145,18 @@ async function buildSessionHeaders(extra?: HeadersInit): Promise<Headers> {
 
 async function sessionSocialFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = await buildSessionHeaders(init.headers);
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+  }
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers, credentials: 'include' });
+  return fetch(input, {
+    ...init,
+    cache: init.cache ?? 'no-store',
+    headers,
+    credentials: 'include',
+  });
 }
 
 export async function searchPublicAthletes(
@@ -193,77 +201,126 @@ export async function searchPublicAthletes(
 }
 
 export async function fetchMyFriends(): Promise<{
+  ok: boolean;
+  authenticated: boolean;
   currentUserId: string | null;
   friendIds: string[];
   friends: PublicAthleteSummary[];
 }> {
   try {
-    const res = await sessionSocialFetch('/api/social/friends');
+    const res = await sessionSocialFetch('/api/social/friends', { cache: 'no-store' });
+    if (res.status === 401) {
+      saveStoredFriends([]);
+      return {
+        ok: false,
+        authenticated: false,
+        currentUserId: null,
+        friendIds: [],
+        friends: [],
+      };
+    }
     if (!res.ok) {
-      return { currentUserId: null, friendIds: getStoredFriends(), friends: [] };
+      return {
+        ok: false,
+        authenticated: false,
+        currentUserId: null,
+        friendIds: getStoredFriends(),
+        friends: [],
+      };
     }
     const data = (await res.json()) as {
       currentUserId?: string | null;
       friendIds?: string[];
       friends?: PublicAthleteSummary[];
     };
-    const ids = Array.isArray(data.friendIds) ? data.friendIds : [];
+    const ids = Array.isArray(data.friendIds)
+      ? Array.from(new Set(data.friendIds.filter((id): id is string => typeof id === 'string')))
+      : [];
     saveStoredFriends(ids);
     const safeFriends = (data.friends || []).map((f) => ({
       ...f,
+      isFriend: true,
       avatarUrl: f.avatarUrl && isSafeFeedImageUrl(f.avatarUrl) ? f.avatarUrl : undefined,
     }));
     return {
+      ok: true,
+      authenticated: Boolean(data.currentUserId),
       currentUserId: data.currentUserId ?? null,
       friendIds: ids,
       friends: safeFriends,
     };
   } catch {
-    return { currentUserId: null, friendIds: getStoredFriends(), friends: [] };
+    return {
+      ok: false,
+      authenticated: false,
+      currentUserId: null,
+      friendIds: getStoredFriends(),
+      friends: [],
+    };
   }
 }
 
-export async function toggleFriendRemote(friendId: string): Promise<{
+export async function toggleFriendRemote(targetUserId: string): Promise<{
   ok: boolean;
   requiresAuth?: boolean;
   isFriend: boolean;
   friendIds: string[];
+  friends?: PublicAthleteSummary[];
   error?: string;
 }> {
   try {
     const res = await sessionSocialFetch('/api/social/friends/toggle', {
       method: 'POST',
-      body: JSON.stringify({ friendId }),
+      cache: 'no-store',
+      body: JSON.stringify({ targetUserId, friendId: targetUserId }),
     });
     if (res.status === 401) {
       const errBody = (await res.json().catch(() => ({}))) as { error?: string };
       return {
         ok: false,
         requiresAuth: true,
-        isFriend: isFriend(friendId),
+        isFriend: isFriend(targetUserId),
         friendIds: getStoredFriends(),
         error:
           errBody.error ||
-          'Entre com sua conta Google ou conecte o Strava para adicionar amigos e liberar curtidas.',
+          'Entre na sua conta (Google, Strava ou Cadastro Direto) para adicionar amigos e liberar curtidas.',
       };
     }
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { error?: string };
       return {
         ok: false,
-        isFriend: isFriend(friendId),
+        isFriend: isFriend(targetUserId),
         friendIds: getStoredFriends(),
         error: errBody.error || 'Não foi possível atualizar a amizade.',
       };
     }
-    const data = (await res.json()) as { isFriend: boolean; friendIds: string[] };
-    const nextIds = Array.isArray(data.friendIds) ? data.friendIds : toggleFriend(friendId);
+    const data = (await res.json()) as {
+      isFriend: boolean;
+      friendIds: string[];
+      friends?: PublicAthleteSummary[];
+    };
+    const nextIds = Array.isArray(data.friendIds)
+      ? Array.from(new Set(data.friendIds.filter((id): id is string => typeof id === 'string')))
+      : toggleFriend(targetUserId);
     saveStoredFriends(nextIds);
-    return { ok: true, isFriend: Boolean(data.isFriend), friendIds: nextIds };
+    const safeFriends = Array.isArray(data.friends)
+      ? data.friends.map((f) => ({
+          ...f,
+          isFriend: true,
+          avatarUrl: f.avatarUrl && isSafeFeedImageUrl(f.avatarUrl) ? f.avatarUrl : undefined,
+        }))
+      : undefined;
+    return {
+      ok: true,
+      isFriend: Boolean(data.isFriend),
+      friendIds: nextIds,
+      friends: safeFriends,
+    };
   } catch {
     return {
       ok: false,
-      isFriend: isFriend(friendId),
+      isFriend: isFriend(targetUserId),
       friendIds: getStoredFriends(),
       error: 'Sem conexão com o servidor para atualizar a amizade.',
     };

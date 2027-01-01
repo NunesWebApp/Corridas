@@ -3,14 +3,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const APP_VERSION = '2.0.0';
-const INSTALLATION_ID_KEY = 'corridas_de_rua_installation_id_v1';
-const PENDING_PINGS_KEY = 'corridas_de_rua_pending_pings_v1';
-const PENDING_DELETES_KEY = 'corridas_de_rua_pending_deletes_v1';
+import {
+  idbDeleteOutboxItem,
+  idbGetAllOutboxItems,
+  idbPutOutboxItem,
+  isIndexedDbAvailable,
+  type SyncOutboxAction,
+  type SyncOutboxItem,
+} from '../lib/indexedDb';
+
+export const APP_VERSION = '2.1.0';
+const INSTALLATION_ID_KEY = 'installation_id';
+const LEGACY_INSTALLATION_ID_KEY = 'corridas_de_rua_installation_id_v1';
 const MAX_PENDING_PINGS = 50;
 const MAX_SYNC_BATCH = 200;
+const MAX_OUTBOX_RETRIES = 6;
 
 export type AppPlatform = 'ios' | 'android' | 'desktop';
+
+let outboxProcessingPromise: Promise<number> | null = null;
 
 function generateUuidV4(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -33,12 +44,18 @@ function generateUuidV4(): string {
 export function getOrCreateInstallationId(): string {
   if (typeof window === 'undefined') return '';
   try {
-    const existing = window.localStorage.getItem(INSTALLATION_ID_KEY);
+    const existing =
+      window.localStorage.getItem(INSTALLATION_ID_KEY) ||
+      window.localStorage.getItem(LEGACY_INSTALLATION_ID_KEY);
     if (existing && /^[a-zA-Z0-9-]{16,64}$/.test(existing)) {
+      if (!window.localStorage.getItem(INSTALLATION_ID_KEY)) {
+        window.localStorage.setItem(INSTALLATION_ID_KEY, existing);
+      }
       return existing;
     }
     const created = generateUuidV4();
     window.localStorage.setItem(INSTALLATION_ID_KEY, created);
+    window.localStorage.setItem(LEGACY_INSTALLATION_ID_KEY, created);
     return created;
   } catch {
     return '';
@@ -67,36 +84,194 @@ export function detectPlatform(): AppPlatform {
   return 'desktop';
 }
 
-function readStringQueue(key: string): string[] {
-  if (typeof window === 'undefined') return [];
+// ---------------- OUTBOX PATTERN (IndexedDB sync_outbox) ----------------
+
+export async function enqueueOutboxAction(
+  action: SyncOutboxAction,
+  payload: unknown,
+  customId?: string
+): Promise<SyncOutboxItem> {
+  const item: SyncOutboxItem = {
+    id: customId || `${action}:${Date.now()}:${generateUuidV4().slice(0, 8)}`,
+    action,
+    payload,
+    status: 'pending',
+    retryCount: 0,
+    lastError: null,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (isIndexedDbAvailable()) {
+    try {
+      await idbPutOutboxItem(item);
+    } catch {
+      // Non-blocking fallback
+    }
+  }
+  return item;
+}
+
+export async function getOutboxItems(): Promise<SyncOutboxItem[]> {
+  if (!isIndexedDbAvailable()) return [];
   try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    return await idbGetAllOutboxItems();
   } catch {
     return [];
   }
 }
 
-function writeStringQueue(key: string, items: string[]): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (items.length === 0) {
-      window.localStorage.removeItem(key);
-    } else {
-      window.localStorage.setItem(key, JSON.stringify(items));
+export async function getPendingOutboxCount(): Promise<number> {
+  const items = await getOutboxItems();
+  return items.filter((item) => item.status === 'pending' || item.status === 'failed').length;
+}
+
+async function executeOutboxItem(item: SyncOutboxItem): Promise<boolean> {
+  const installationId = getOrCreateInstallationId();
+
+  switch (item.action) {
+    case 'telemetry_ping': {
+      const payload = (item.payload || {}) as { count?: number };
+      return postTelemetryPing(Number(payload.count) || 1);
     }
-  } catch {
-    // Ignore storage quota errors
+    case 'delete_run': {
+      const payload = (item.payload || {}) as { runId?: string };
+      if (!payload.runId || !installationId) return true;
+      const response = await fetch(`/api/runs/sync/${encodeURIComponent(payload.runId)}`, {
+        method: 'DELETE',
+        headers: {
+          'X-Installation-Id': installationId,
+        },
+      });
+      return response.ok || response.status === 404;
+    }
+    case 'sync_runs': {
+      const payload = (item.payload || {}) as { runs?: Array<{ id: string }> };
+      const runs = Array.isArray(payload.runs) ? payload.runs : [];
+      if (runs.length === 0 || !installationId) return true;
+      const response = await fetch('/api/runs/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          installation_id: installationId,
+          is_pwa: isStandalonePWA(),
+          platform: detectPlatform(),
+          app_version: APP_VERSION,
+          runs: runs.slice(0, MAX_SYNC_BATCH),
+        }),
+      });
+      return response.ok;
+    }
+    case 'save_streams': {
+      const payload = (item.payload || {}) as { runId?: string; streams?: Record<string, unknown> };
+      if (!payload.runId || !payload.streams) return true;
+      const response = await fetch(`/api/runs/${encodeURIComponent(payload.runId)}/streams`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify(payload.streams),
+      });
+      return response.ok || response.status === 404;
+    }
+    case 'save_biometrics': {
+      const response = await fetch('/api/athlete/biometrics', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify(item.payload || {}),
+      });
+      return response.ok;
+    }
+    case 'save_zones': {
+      const response = await fetch('/api/athlete/zones', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify(item.payload || {}),
+      });
+      return response.ok;
+    }
+    case 'save_prescribed': {
+      const response = await fetch('/api/workouts/prescribed', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify(item.payload || {}),
+      });
+      return response.ok;
+    }
+    default:
+      return true;
   }
 }
 
-function queueOfflinePing(timestampIso: string): void {
-  const queue = readStringQueue(PENDING_PINGS_KEY);
-  queue.push(timestampIso);
-  writeStringQueue(PENDING_PINGS_KEY, queue.slice(-MAX_PENDING_PINGS));
+/**
+ * Processes all pending and retryable failed entries in IndexedDB `sync_outbox`.
+ * Safe to invoke concurrently on app boot and on the browser `online` event.
+ */
+export function processSyncOutbox(): Promise<number> {
+  if (typeof window === 'undefined' || !window.navigator.onLine || !isIndexedDbAvailable()) {
+    return Promise.resolve(0);
+  }
+  if (outboxProcessingPromise) return outboxProcessingPromise;
+
+  outboxProcessingPromise = (async () => {
+    let processedCount = 0;
+    try {
+      const items = await idbGetAllOutboxItems();
+      for (const item of items) {
+        if (!window.navigator.onLine) break;
+        if (item.retryCount >= MAX_OUTBOX_RETRIES) continue;
+
+        const syncingItem: SyncOutboxItem = {
+          ...item,
+          status: 'syncing',
+        };
+        await idbPutOutboxItem(syncingItem);
+
+        try {
+          const ok = await executeOutboxItem(syncingItem);
+          if (ok) {
+            await idbDeleteOutboxItem(item.id);
+            processedCount += 1;
+          } else {
+            await idbPutOutboxItem({
+              ...item,
+              status: 'failed',
+              retryCount: item.retryCount + 1,
+              lastError: 'Servidor retornou erro ao sincronizar item da fila.',
+            });
+          }
+        } catch (err: unknown) {
+          await idbPutOutboxItem({
+            ...item,
+            status: 'failed',
+            retryCount: item.retryCount + 1,
+            lastError: err instanceof Error ? err.message : 'Erro de rede na sincronização.',
+          });
+        }
+      }
+    } finally {
+      outboxProcessingPromise = null;
+    }
+    return processedCount;
+  })();
+
+  return outboxProcessingPromise;
 }
+
+// ---------------- TELEMETRY & RUN SYNC HELPERS ----------------
 
 async function postTelemetryPing(count: number): Promise<boolean> {
   const installationId = getOrCreateInstallationId();
@@ -123,44 +298,39 @@ async function postTelemetryPing(count: number): Promise<boolean> {
 
 export async function sendOrQueueTelemetryPing(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
-  const queued = readStringQueue(PENDING_PINGS_KEY);
-  const nowIso = new Date().toISOString();
 
   if (!window.navigator.onLine) {
-    queueOfflinePing(nowIso);
+    await enqueueOutboxAction('telemetry_ping', { count: 1 });
     return false;
   }
 
-  const totalCount = Math.min(MAX_PENDING_PINGS, 1 + queued.length);
-  const sent = await postTelemetryPing(totalCount);
+  const sent = await postTelemetryPing(1);
   if (sent) {
-    writeStringQueue(PENDING_PINGS_KEY, []);
+    void processSyncOutbox();
     return true;
   }
 
-  queueOfflinePing(nowIso);
+  await enqueueOutboxAction('telemetry_ping', { count: 1 });
   return false;
 }
 
 export async function flushPendingTelemetryPings(): Promise<boolean> {
   if (typeof window === 'undefined' || !window.navigator.onLine) return false;
-  const queued = readStringQueue(PENDING_PINGS_KEY);
-  if (queued.length === 0) return true;
-
-  const sent = await postTelemetryPing(queued.length);
-  if (sent) {
-    writeStringQueue(PENDING_PINGS_KEY, []);
-    return true;
-  }
-  return false;
+  await processSyncOutbox();
+  return true;
 }
 
 export async function syncRunsBatch<T extends { id: string }>(runs: T[]): Promise<string[]> {
-  if (typeof window === 'undefined' || runs.length === 0 || !window.navigator.onLine) {
+  if (typeof window === 'undefined' || runs.length === 0) {
     return [];
   }
   const installationId = getOrCreateInstallationId();
   if (!installationId) return [];
+
+  if (!window.navigator.onLine) {
+    await enqueueOutboxAction('sync_runs', { runs: runs.slice(0, MAX_SYNC_BATCH) }, 'sync_runs:latest');
+    return [];
+  }
 
   const confirmedIds: string[] = [];
   const isPwa = isStandalonePWA();
@@ -180,7 +350,10 @@ export async function syncRunsBatch<T extends { id: string }>(runs: T[]): Promis
           runs: chunk,
         }),
       });
-      if (!response.ok) break;
+      if (!response.ok) {
+        await enqueueOutboxAction('sync_runs', { runs: chunk }, `sync_runs:retry_${i}`);
+        break;
+      }
       const data = (await response.json()) as { ok?: boolean; syncedIds?: unknown };
       if (data?.ok && Array.isArray(data.syncedIds)) {
         for (const id of data.syncedIds) {
@@ -188,19 +361,12 @@ export async function syncRunsBatch<T extends { id: string }>(runs: T[]): Promis
         }
       }
     } catch {
+      await enqueueOutboxAction('sync_runs', { runs: chunk }, `sync_runs:retry_${i}`);
       break;
     }
   }
 
   return confirmedIds;
-}
-
-function queuePendingDelete(runId: string): void {
-  const queue = readStringQueue(PENDING_DELETES_KEY);
-  if (!queue.includes(runId)) {
-    queue.push(runId);
-    writeStringQueue(PENDING_DELETES_KEY, queue.slice(-200));
-  }
 }
 
 export async function deleteSyncedRun(runId: string): Promise<boolean> {
@@ -209,7 +375,7 @@ export async function deleteSyncedRun(runId: string): Promise<boolean> {
   if (!installationId) return false;
 
   if (!window.navigator.onLine) {
-    queuePendingDelete(runId);
+    await enqueueOutboxAction('delete_run', { runId }, `delete_run:${runId}`);
     return false;
   }
 
@@ -222,22 +388,14 @@ export async function deleteSyncedRun(runId: string): Promise<boolean> {
     });
     if (response.ok) return true;
   } catch {
-    // Queue for retry when back online
+    // Queue in IndexedDB outbox for retry when back online
   }
 
-  queuePendingDelete(runId);
+  await enqueueOutboxAction('delete_run', { runId }, `delete_run:${runId}`);
   return false;
 }
 
 export async function flushPendingDeletes(): Promise<void> {
   if (typeof window === 'undefined' || !window.navigator.onLine) return;
-  const queue = readStringQueue(PENDING_DELETES_KEY);
-  if (queue.length === 0) return;
-
-  const remaining: string[] = [];
-  for (const runId of queue) {
-    const ok = await deleteSyncedRun(runId);
-    if (!ok) remaining.push(runId);
-  }
-  writeStringQueue(PENDING_DELETES_KEY, remaining);
+  await processSyncOutbox();
 }

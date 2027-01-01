@@ -187,8 +187,11 @@ export function registerFeedRoutes(app: Express): void {
           });
         }
         if (sessionUser.id !== ownerUserId) {
-          const friendship = await dbQuery<{ friend_id: string }>(
-            'SELECT friend_id FROM user_friendships WHERE user_id = $1 AND friend_id = $2 LIMIT 1',
+          const friendship = await dbQuery<{ friend_user_id: string }>(
+            `SELECT friend_user_id FROM user_friends WHERE user_id = $1 AND friend_user_id = $2
+             UNION ALL
+             SELECT friend_id AS friend_user_id FROM user_friendships WHERE user_id = $1 AND friend_id = $2
+             LIMIT 1`,
             [sessionUser.id, ownerUserId]
           );
           if (friendship.rows.length === 0) {

@@ -3,6 +3,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  idbDeleteKv,
+  idbDeletePhotosByIds,
+  idbDeletePhotosByRunId,
+  idbGetAllPhotos,
+  idbGetKv,
+  idbMergePhotos,
+  idbPutPhotos,
+  idbReplaceAllPhotos,
+  idbSetKv,
+  migrateLegacyLocalStorageToIndexedDb,
+} from '../lib/indexedDb';
+
 export interface RunPhoto {
   id: string;
   runId: string;
@@ -11,160 +24,34 @@ export interface RunPhoto {
   name?: string;
 }
 
-const DB_NAME = 'corridas_de_rua_photos_db';
-const DB_VERSION = 2;
-const STORE_NAME = 'photos';
-const META_STORE_NAME = 'meta';
 const AVATAR_META_KEY = 'profile_avatar';
 
-function openPhotoDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('Armazenamento local de fotos indisponível neste navegador.'));
-      return;
-    }
-
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-        store.createIndex('runId', 'runId', { unique: false });
-      }
-      if (!db.objectStoreNames.contains(META_STORE_NAME)) {
-        db.createObjectStore(META_STORE_NAME, { keyPath: 'key' });
-      }
-    };
-
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('Não foi possível abrir o banco de fotos.'));
-  });
-}
-
 export async function getAllPhotos(): Promise<RunPhoto[]> {
-  const db = await openPhotoDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const store = tx.objectStore(STORE_NAME);
-    const req = store.getAll();
-    req.onsuccess = () => {
-      const list = Array.isArray(req.result) ? (req.result as RunPhoto[]) : [];
-      list.sort((a, b) => a.createdAt - b.createdAt);
-      resolve(list);
-    };
-    req.onerror = () => reject(req.error || new Error('Erro ao carregar fotos.'));
-    tx.oncomplete = () => db.close();
-  });
+  await migrateLegacyLocalStorageToIndexedDb();
+  return idbGetAllPhotos();
 }
 
 export async function savePhotos(photos: RunPhoto[]): Promise<void> {
   if (photos.length === 0) return;
-  const db = await openPhotoDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    for (const p of photos) {
-      store.put(p);
-    }
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error || new Error('Erro ao salvar fotos.'));
-    };
-  });
+  await idbPutPhotos(photos);
 }
 
 export async function deletePhotosByIds(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
-  const db = await openPhotoDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    for (const id of ids) {
-      store.delete(id);
-    }
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error || new Error('Erro ao excluir fotos.'));
-    };
-  });
+  await idbDeletePhotosByIds(ids);
 }
 
 export async function deletePhotosByRunId(runId: string): Promise<void> {
-  const db = await openPhotoDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    const index = store.index('runId');
-    const req = index.getAllKeys(runId);
-    req.onsuccess = () => {
-      const keys = req.result || [];
-      for (const k of keys) {
-        store.delete(k);
-      }
-    };
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error || new Error('Erro ao remover fotos da corrida.'));
-    };
-  });
+  await idbDeletePhotosByRunId(runId);
 }
 
 export async function replaceAllPhotos(photos: RunPhoto[]): Promise<void> {
-  const db = await openPhotoDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.clear();
-    for (const p of photos) {
-      store.put(p);
-    }
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error || new Error('Erro ao restaurar fotos.'));
-    };
-  });
+  await idbReplaceAllPhotos(photos);
 }
 
 export async function mergePhotos(photos: RunPhoto[]): Promise<void> {
   if (photos.length === 0) return;
-  const db = await openPhotoDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    for (const p of photos) {
-      const getReq = store.getKey(p.id);
-      getReq.onsuccess = () => {
-        if (getReq.result === undefined) {
-          store.put(p);
-        }
-      };
-    }
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error || new Error('Erro ao mesclar fotos.'));
-    };
-  });
+  await idbMergePhotos(photos);
 }
 
 export function groupPhotosByRun(photos: RunPhoto[]): Record<string, RunPhoto[]> {
@@ -264,54 +151,20 @@ export function isSafeAvatarUrl(raw: unknown): raw is string {
 }
 
 export async function getProfileAvatar(): Promise<string | null> {
-  const db = await openPhotoDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(META_STORE_NAME, 'readonly');
-    const store = tx.objectStore(META_STORE_NAME);
-    const req = store.get(AVATAR_META_KEY);
-    req.onsuccess = () => {
-      const val = req.result?.value;
-      resolve(isSafeAvatarUrl(val) ? val : null);
-    };
-    req.onerror = () => reject(req.error || new Error('Erro ao carregar foto de perfil.'));
-    tx.oncomplete = () => db.close();
-  });
+  await migrateLegacyLocalStorageToIndexedDb();
+  const val = await idbGetKv<string>(AVATAR_META_KEY);
+  return isSafeAvatarUrl(val) ? val : null;
 }
 
 export async function saveProfileAvatar(avatarUrl: string): Promise<void> {
   if (!isSafeAvatarUrl(avatarUrl)) {
     throw new Error('Formato de foto de perfil inválido.');
   }
-  const db = await openPhotoDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(META_STORE_NAME, 'readwrite');
-    const store = tx.objectStore(META_STORE_NAME);
-    store.put({ key: AVATAR_META_KEY, value: avatarUrl, updatedAt: Date.now() });
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error || new Error('Erro ao salvar foto de perfil.'));
-    };
-  });
+  await idbSetKv(AVATAR_META_KEY, avatarUrl);
 }
 
 export async function deleteProfileAvatar(): Promise<void> {
-  const db = await openPhotoDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(META_STORE_NAME, 'readwrite');
-    const store = tx.objectStore(META_STORE_NAME);
-    store.delete(AVATAR_META_KEY);
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error || new Error('Erro ao remover foto de perfil.'));
-    };
-  });
+  await idbDeleteKv(AVATAR_META_KEY);
 }
+
 
