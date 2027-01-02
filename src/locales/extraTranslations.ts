@@ -429,7 +429,7 @@ export const extraPtBR = {
   },
   privacy: {
     title: 'Política de Privacidade',
-    updated: 'Última atualização: 28 de dezembro de 2026',
+    updated: 'Última atualização: 1 de janeiro de 2027',
     closeAria: 'Fechar Política de Privacidade',
     docHeading: 'POLÍTICA DE PRIVACIDADE — APP CORRIDAS DE RUA',
     openDoc: 'Abrir documento',
@@ -862,7 +862,7 @@ export const extraEn: typeof extraPtBR = {
   },
   privacy: {
     title: 'Privacy Policy',
-    updated: 'Last updated: December 28, 2026',
+    updated: 'Last updated: January 1, 2027',
     closeAria: 'Close Privacy Policy',
     docHeading: 'PRIVACY POLICY — RUNNING TRACKER APP',
     openDoc: 'Open document',
@@ -1296,7 +1296,7 @@ export const extraEs: typeof extraPtBR = {
   },
   privacy: {
     title: 'Política de Privacidad',
-    updated: 'Última actualización: 28 de diciembre de 2026',
+    updated: 'Última actualización: 1 de enero de 2027',
     closeAria: 'Cerrar Política de Privacidad',
     docHeading: 'POLÍTICA DE PRIVACIDAD — APP CARRERAS DE CALLE',
     openDoc: 'Abrir documento',

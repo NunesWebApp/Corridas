@@ -285,16 +285,16 @@ export default function PrivacyPolicyModal({ onClose }: PrivacyPolicyModalProps)
             </p>
             <div className="bg-blue-50/80 border border-blue-200/80 rounded-2xl p-3.5 space-y-1.5 text-blue-950">
               <p className="text-xs">
-                <strong>{t('privacy.devLabel')}</strong> Corridas de Rua App Team
+                <strong>{t('privacy.devLabel')}</strong> Fernando Alcântara Nunes
               </p>
               <p className="text-xs flex items-center gap-1.5 flex-wrap">
                 <Mail className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                 <strong>{t('privacy.emailLabel')}</strong>{' '}
                 <a
-                  href="mailto:fernando.nunes@educacao.mg.gov.br"
+                  href="mailto:nuneswebapp@gmail.com"
                   className="text-blue-700 font-bold underline decoration-blue-300 underline-offset-2 hover:text-blue-900 break-all"
                 >
-                  fernando.nunes@educacao.mg.gov.br
+                  nuneswebapp@gmail.com
                 </a>
               </p>
             </div>
