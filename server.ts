@@ -1997,6 +1997,7 @@ ${historySummary}`;
   } else {
     app.use(
       express.static(path.join(__dirname, 'dist'), {
+        dotfiles: "allow",
         setHeaders: (res, filePath) => {
           if (
             filePath.endsWith('sw.js') ||

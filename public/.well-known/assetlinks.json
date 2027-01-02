@@ -1,0 +1,16 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.corridasderua.twa",
+      "sha256_cert_fingerprints": [
+        "63:11:11:FC:8D:AF:14:29:2E:11:0D:0C:0E:0A:51:DF:9A:0B:C1:CD:FD:A2:F1:0A:FD:4A:DF:3D:CF:17:63:54",
+        "5E:A4:9F:6B:2A:D6:AB:E9:59:6A:63:10:40:FD:E2:46:88:19:84:F3:63:10:DF:4C:7D:E4:A5:B5:7F:01:23:5E",
+        "BF:81:2A:45:99:1D:0F:29:A6:BA:9F:94:51:E2:A3:D7:6F:A2:27:0C:2F:A5:5C:F2:B4:B9:73:A2:EB:99:F5:1A"
+      ]
+    }
+  }
+]
