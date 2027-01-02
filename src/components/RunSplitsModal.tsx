@@ -5,10 +5,106 @@
 
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { X, Clock, Mountain, Heart, Footprints, Share2, Edit3, TrendingUp, ExternalLink, Zap, Activity } from 'lucide-react';
+import { X, Clock, Mountain, Heart, Footprints, Share2, Edit3, TrendingUp, ExternalLink, Zap, Activity, MapPin } from 'lucide-react';
 import { Run } from '../App';
 import { RunPhoto } from '../utils/photoStore';
 import { computeHeartRateZones, computePaceZones, getHrZoneIndexForBpm } from '../utils/runZones';
+import { decodePolylineCoords } from '../utils/feed';
+import RunRouteSponsorMap from './RunRouteSponsorMap';
+
+type DevicePlatform = 'ios' | 'android' | 'web';
+
+function detectDevicePlatform(): DevicePlatform {
+  if (typeof navigator === 'undefined') return 'web';
+  const ua = navigator.userAgent || '';
+  const navPlatform = (navigator as Navigator & { platform?: string }).platform || '';
+  const maxTouchPoints = typeof navigator.maxTouchPoints === 'number' ? navigator.maxTouchPoints : 0;
+
+  const isIos =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navPlatform === 'MacIntel' && maxTouchPoints > 1);
+  if (isIos) return 'ios';
+  if (/Android/i.test(ua)) return 'android';
+  return 'web';
+}
+
+function isValidGpsCoord(point: unknown): point is [number, number] {
+  if (!Array.isArray(point) || point.length !== 2) return false;
+  const [lat, lng] = point;
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
+function formatCoord(point: [number, number]): string {
+  return `${point[0].toFixed(6)},${point[1].toFixed(6)}`;
+}
+
+function sampleWaypoints(coords: Array<[number, number]>, maxIntermediate = 8): Array<[number, number]> {
+  if (coords.length <= 2) return [];
+  const inner = coords.slice(1, -1);
+  if (inner.length <= maxIntermediate) return inner;
+  const sampled: Array<[number, number]> = [];
+  const step = (inner.length - 1) / (maxIntermediate - 1);
+  for (let i = 0; i < maxIntermediate; i++) {
+    sampled.push(inner[Math.round(i * step)]);
+  }
+  return sampled;
+}
+
+function buildNativeRouteMapLink(
+  coords: Array<[number, number]>,
+  platform: DevicePlatform
+): { url: string; label: string; isNativeScheme: boolean } | null {
+  const validCoords = coords.filter(isValidGpsCoord);
+  if (validCoords.length < 2) return null;
+
+  const origin = formatCoord(validCoords[0]);
+  const destination = formatCoord(validCoords[validCoords.length - 1]);
+  const waypoints = sampleWaypoints(validCoords, platform === 'ios' ? 4 : 8);
+
+  if (platform === 'ios') {
+    const daddrStops = [...waypoints.map(formatCoord), destination].join('+to:');
+    const url = `https://maps.apple.com/?saddr=${encodeURIComponent(origin)}&daddr=${daddrStops}&dirflg=w`;
+    return {
+      url,
+      label: 'Abrir percurso no Apple Maps',
+      isNativeScheme: true,
+    };
+  }
+
+  const googleParams = new URLSearchParams({
+    api: '1',
+    origin,
+    destination,
+    travelmode: 'walking',
+  });
+  if (waypoints.length > 0) {
+    googleParams.set('waypoints', waypoints.map(formatCoord).join('|'));
+  }
+
+  if (platform === 'android') {
+    return {
+      url: `https://www.google.com/maps/dir/?${googleParams.toString()}`,
+      label: 'Abrir percurso no Google Maps',
+      isNativeScheme: true,
+    };
+  }
+
+  return {
+    url: `https://www.google.com/maps/dir/?${googleParams.toString()}`,
+    label: 'Ver percurso no Google Maps',
+    isNativeScheme: false,
+  };
+}
 
 function isSafeStravaUrl(url?: string): boolean {
   return typeof url === 'string' && /^https:\/\/www\.strava\.com\/activities\/\d+$/.test(url);
@@ -162,6 +258,27 @@ export default function RunSplitsModal({
     return splits;
   }, [run]);
 
+  const validRouteCoords = useMemo<Array<[number, number]>>(() => {
+    if (!run?.summaryPolyline) return [];
+    try {
+      const decoded = decodePolylineCoords(run.summaryPolyline);
+      if (!Array.isArray(decoded)) return [];
+      const filtered = decoded.filter(isValidGpsCoord);
+      return filtered.length >= 2 ? filtered : [];
+    } catch {
+      return [];
+    }
+  }, [run?.summaryPolyline]);
+
+  const nativeMapLink = useMemo(() => {
+    if (validRouteCoords.length < 2) return null;
+    try {
+      return buildNativeRouteMapLink(validRouteCoords, detectDevicePlatform());
+    } catch {
+      return null;
+    }
+  }, [validRouteCoords]);
+
   if (!run) return null;
 
   const brDate = run.date.split('-').reverse().join('/');
@@ -311,6 +428,29 @@ export default function RunSplitsModal({
             )}
           </div>
         ) : null}
+
+        {/* Interactive Street Route Map with Haversine-filtered Sponsor Pins */}
+        {validRouteCoords.length >= 2 && (
+          <div className="space-y-2">
+            <RunRouteSponsorMap
+              routeCoords={validRouteCoords}
+              isTrail={isTrailActivity}
+              runLabel={`${run.distance.toFixed(2).replace('.', ',')} km`}
+            />
+            {nativeMapLink && (
+              <a
+                href={nativeMapLink.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 py-2.5 px-3 rounded-xl font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <MapPin className="w-4 h-4 text-sky-600 shrink-0" />
+                <span>{nativeMapLink.label}</span>
+                <ExternalLink className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+              </a>
+            )}
+          </div>
+        )}
 
         {/* Continuous Per-km Pace Curve Chart */}
         {kmSplits.length >= 2 && (() => {

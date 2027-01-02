@@ -4,6 +4,9 @@
  */
 
 import { haversineMeters } from './stravaImport';
+import { speakMetricPtBr } from './audio';
+
+export { haversineMeters };
 
 export interface GpsPoint {
   lat: number;
@@ -235,4 +238,505 @@ export function formatPaceDisplay(paceSeconds: number): string {
 
 export function formatKmDisplay(km: number): string {
   return (Number.isFinite(km) ? km : 0).toFixed(2).replace('.', ',');
+}
+
+export function formatPaceForVoice(paceSeconds: number): string {
+  if (!Number.isFinite(paceSeconds) || paceSeconds <= 0) {
+    return '0';
+  }
+  const rounded = Math.max(1, Math.round(paceSeconds));
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  if (secs === 0) {
+    return String(mins);
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function buildKmCompletedSpeech(
+  km: number,
+  partialSeconds: number,
+  avgPaceSeconds: number
+): string {
+  const safePartial = Math.max(0, Math.round(Number.isFinite(partialSeconds) ? partialSeconds : 0));
+  const minutos = Math.floor(safePartial / 60);
+  const segundos = safePartial % 60;
+  const paceFormatado = formatPaceForVoice(avgPaceSeconds);
+
+  return `Quilômetro ${km} concluído. Tempo: ${minutos} minutos e ${segundos} segundos. Pace: ${paceFormatado} minutos por quilômetro.`;
+}
+
+export interface KmVoiceNotificationResult {
+  notified: boolean;
+  km: number;
+  partialSeconds: number;
+  avgPaceSeconds: number;
+  message: string | null;
+}
+
+/**
+ * Tracks completed kilometers during a live GPS run and triggers automatic
+ * voice feedback every 1 km without ever interrupting the GPS update loop.
+ */
+export class KmVoiceFeedbackTracker {
+  private ultimoKmNotificado = 0;
+  private tempoUltimoKmSegundos = 0;
+
+  reset(): void {
+    this.ultimoKmNotificado = 0;
+    this.tempoUltimoKmSegundos = 0;
+  }
+
+  getUltimoKmNotificado(): number {
+    return this.ultimoKmNotificado;
+  }
+
+  checkAndNotify(
+    distanciaAtualKm: number,
+    tempoTotalSegundos: number
+  ): KmVoiceNotificationResult {
+    if (
+      !Number.isFinite(distanciaAtualKm) ||
+      distanciaAtualKm <= 0 ||
+      !Number.isFinite(tempoTotalSegundos) ||
+      tempoTotalSegundos < 0
+    ) {
+      return {
+        notified: false,
+        km: this.ultimoKmNotificado,
+        partialSeconds: 0,
+        avgPaceSeconds: 0,
+        message: null,
+      };
+    }
+
+    const kmConcluido = Math.floor(distanciaAtualKm);
+    if (kmConcluido <= this.ultimoKmNotificado) {
+      return {
+        notified: false,
+        km: this.ultimoKmNotificado,
+        partialSeconds: 0,
+        avgPaceSeconds: 0,
+        message: null,
+      };
+    }
+
+    const deltaKm = kmConcluido - this.ultimoKmNotificado;
+    const elapsedSinceLastKm = Math.max(0, tempoTotalSegundos - this.tempoUltimoKmSegundos);
+    const partialSeconds = Math.max(1, Math.round(elapsedSinceLastKm / deltaKm));
+    const avgPaceSeconds =
+      tempoTotalSegundos > 0 ? tempoTotalSegundos / distanciaAtualKm : partialSeconds;
+
+    const message = buildKmCompletedSpeech(kmConcluido, partialSeconds, avgPaceSeconds);
+
+    // Update milestone markers before invoking speech so audio errors cannot re-trigger loops
+    this.ultimoKmNotificado = kmConcluido;
+    this.tempoUltimoKmSegundos = tempoTotalSegundos;
+
+    try {
+      speakMetricPtBr(message);
+    } catch {
+      // Never break GPS tracking if speech synthesis fails or is unsupported
+    }
+
+    return {
+      notified: true,
+      km: kmConcluido,
+      partialSeconds,
+      avgPaceSeconds,
+      message,
+    };
+  }
+}
+
+export function createKmVoiceFeedbackTracker(): KmVoiceFeedbackTracker {
+  return new KmVoiceFeedbackTracker();
+}
+
+// ============================================================================
+// ISOLATED LOCATION CAPTURE PROVIDER (Web Geolocation -> Native Plugin Ready)
+// ============================================================================
+
+export type LocationErrorCode =
+  | 'unsupported'
+  | 'permission_denied'
+  | 'position_unavailable'
+  | 'timeout'
+  | 'unknown';
+
+export interface LocationTrackingError {
+  code: LocationErrorCode;
+  message?: string;
+}
+
+export interface LocationWatchOptions {
+  enableHighAccuracy?: boolean;
+  maximumAge?: number;
+  timeout?: number;
+}
+
+export interface LocationWatchHandlers {
+  onLocation: (point: GpsPoint) => void;
+  onError: (error: LocationTrackingError) => void;
+}
+
+/**
+ * Provider-agnostic interface for live location capture.
+ * Allows swapping the Web Geolocation API for a native background plugin
+ * (e.g. @capacitor-community/background-geolocation) without rewriting UI components.
+ */
+export interface LocationTrackingProvider {
+  readonly id: string;
+  isSupported(): boolean;
+  startWatching(handlers: LocationWatchHandlers, options?: LocationWatchOptions): void;
+  stopWatching(): void;
+}
+
+export const HIGH_ACCURACY_GPS_OPTIONS: Readonly<Required<LocationWatchOptions>> = {
+  enableHighAccuracy: true,
+  maximumAge: 0,
+  timeout: 15000,
+};
+
+export class WebGeolocationProvider implements LocationTrackingProvider {
+  readonly id = 'web-geolocation';
+  private watchId: number | null = null;
+
+  isSupported(): boolean {
+    return typeof navigator !== 'undefined' && Boolean(navigator.geolocation);
+  }
+
+  startWatching(handlers: LocationWatchHandlers, options?: LocationWatchOptions): void {
+    if (!this.isSupported()) {
+      handlers.onError({ code: 'unsupported' });
+      return;
+    }
+    if (this.watchId !== null) return;
+
+    const watchOptions: PositionOptions = {
+      enableHighAccuracy: options?.enableHighAccuracy ?? HIGH_ACCURACY_GPS_OPTIONS.enableHighAccuracy,
+      maximumAge: options?.maximumAge ?? HIGH_ACCURACY_GPS_OPTIONS.maximumAge,
+      timeout: options?.timeout ?? HIGH_ACCURACY_GPS_OPTIONS.timeout,
+    };
+
+    try {
+      this.watchId = navigator.geolocation.watchPosition(
+        (position) => {
+          const { latitude, longitude, altitude, accuracy } = position.coords;
+          handlers.onLocation({
+            lat: latitude,
+            lng: longitude,
+            altitude: typeof altitude === 'number' && Number.isFinite(altitude) ? altitude : null,
+            accuracy: Number.isFinite(accuracy) ? accuracy : NaN,
+            timestamp: position.timestamp || Date.now(),
+          });
+        },
+        (err) => {
+          if (err.code === err.PERMISSION_DENIED) {
+            handlers.onError({ code: 'permission_denied', message: err.message });
+          } else if (err.code === err.POSITION_UNAVAILABLE) {
+            handlers.onError({ code: 'position_unavailable', message: err.message });
+          } else if (err.code === err.TIMEOUT) {
+            handlers.onError({ code: 'timeout', message: err.message });
+          } else {
+            handlers.onError({ code: 'unknown', message: err.message });
+          }
+        },
+        watchOptions
+      );
+    } catch (err) {
+      this.watchId = null;
+      handlers.onError({
+        code: 'unknown',
+        message: err instanceof Error ? err.message : undefined,
+      });
+    }
+  }
+
+  stopWatching(): void {
+    if (this.watchId === null) return;
+    const idToClear = this.watchId;
+    this.watchId = null;
+    try {
+      if (this.isSupported()) {
+        navigator.geolocation.clearWatch(idToClear);
+      }
+    } catch {
+      // Ignore geolocation clearWatch failures during teardown
+    }
+  }
+}
+
+export function createDefaultLocationProvider(): LocationTrackingProvider {
+  return new WebGeolocationProvider();
+}
+
+// ============================================================================
+// SAFE SCREEN WAKE LOCK MANAGER (PWA Screen Retention + Visibility Re-acquire)
+// ============================================================================
+
+export class ScreenWakeLockManager {
+  private sentinel: WakeLockSentinel | null = null;
+  private desiredActive = false;
+  private visibilityBound = false;
+  private onStateChange?: (active: boolean) => void;
+
+  constructor(onStateChange?: (active: boolean) => void) {
+    this.onStateChange = onStateChange;
+  }
+
+  isSupported(): boolean {
+    return (
+      typeof navigator !== 'undefined' &&
+      'wakeLock' in navigator &&
+      typeof navigator.wakeLock?.request === 'function'
+    );
+  }
+
+  isActive(): boolean {
+    return Boolean(this.sentinel && !this.sentinel.released);
+  }
+
+  private notify(active: boolean): void {
+    try {
+      this.onStateChange?.(active);
+    } catch {
+      // Never throw from UI state listeners
+    }
+  }
+
+  private handleVisibilityChange = (): void => {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      this.desiredActive &&
+      !this.isActive()
+    ) {
+      void this.acquire();
+    }
+  };
+
+  private bindVisibilityListener(): void {
+    if (typeof document === 'undefined' || this.visibilityBound) return;
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    this.visibilityBound = true;
+  }
+
+  private unbindVisibilityListener(): void {
+    if (typeof document === 'undefined' || !this.visibilityBound) return;
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    this.visibilityBound = false;
+  }
+
+  async acquire(): Promise<boolean> {
+    this.desiredActive = true;
+    this.bindVisibilityListener();
+
+    if (!this.isSupported()) {
+      this.notify(false);
+      return false;
+    }
+
+    if (this.isActive()) {
+      this.notify(true);
+      return true;
+    }
+
+    try {
+      const sentinel = await navigator.wakeLock.request('screen');
+      // Guard against release() being called while request() was still resolving
+      if (!this.desiredActive) {
+        try {
+          await sentinel.release();
+        } catch {
+          // Ignore release error on stale sentinel
+        }
+        this.sentinel = null;
+        this.notify(false);
+        return false;
+      }
+
+      this.sentinel = sentinel;
+      this.notify(true);
+
+      sentinel.addEventListener('release', () => {
+        if (this.sentinel === sentinel) {
+          this.sentinel = null;
+        }
+        this.notify(false);
+      });
+
+      return true;
+    } catch {
+      // Gracefully handle Low Power Mode / Battery Saver or permission rejections
+      this.sentinel = null;
+      this.notify(false);
+      return false;
+    }
+  }
+
+  async release(): Promise<void> {
+    this.desiredActive = false;
+    this.unbindVisibilityListener();
+
+    const current = this.sentinel;
+    this.sentinel = null;
+    if (current) {
+      try {
+        await current.release();
+      } catch {
+        // Ignore release errors when already released by the OS
+      }
+    }
+    this.notify(false);
+  }
+
+  dispose(): void {
+    void this.release();
+  }
+}
+
+export function createScreenWakeLockManager(
+  onStateChange?: (active: boolean) => void
+): ScreenWakeLockManager {
+  return new ScreenWakeLockManager(onStateChange);
+}
+
+// ============================================================================
+// GEOLOCATED SPONSOR PROXIMITY FILTERING (Haversine + Route Bounding Box)
+// ============================================================================
+
+export interface GeoSponsorPin {
+  id: number;
+  nome: string;
+  logoUrl: string | null;
+  lat: number;
+  lng: number;
+  raioMetros: number;
+  tituloOferta: string;
+  descricaoOferta: string;
+  linkAcao: string | null;
+  ativo: boolean;
+}
+
+export interface NearbyGeoSponsor extends GeoSponsorPin {
+  closestDistanceMeters: number;
+}
+
+export interface RouteBoundingBox {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
+export function computeRouteBoundingBox(
+  coords: Array<[number, number]>
+): RouteBoundingBox | null {
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  let validCount = 0;
+
+  for (const pt of coords) {
+    if (!Array.isArray(pt) || pt.length !== 2) continue;
+    const [lat, lng] = pt;
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      continue;
+    }
+    validCount += 1;
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+  }
+
+  if (validCount < 2) return null;
+  return { minLat, maxLat, minLng, maxLng };
+}
+
+/**
+ * Filters active geolocated sponsors whose (lat, lng) lies within `raioMetros`
+ * of any point along the recorded route using the Haversine distance formula.
+ */
+export function filterSponsorsNearRoute(
+  sponsors: GeoSponsorPin[],
+  routeCoords: Array<[number, number]>
+): NearbyGeoSponsor[] {
+  if (!Array.isArray(sponsors) || sponsors.length === 0 || !Array.isArray(routeCoords) || routeCoords.length < 2) {
+    return [];
+  }
+
+  const bbox = computeRouteBoundingBox(routeCoords);
+  if (!bbox) return [];
+
+  // Downsample ultra-dense polylines while keeping start/end for fast O(N) checks
+  const maxSamplePoints = 220;
+  let sampledRoute = routeCoords;
+  if (routeCoords.length > maxSamplePoints) {
+    const step = (routeCoords.length - 1) / (maxSamplePoints - 1);
+    sampledRoute = [];
+    for (let i = 0; i < maxSamplePoints; i++) {
+      sampledRoute.push(routeCoords[Math.round(i * step)]);
+    }
+  }
+
+  const midLatRad = (((bbox.minLat + bbox.maxLat) / 2) * Math.PI) / 180;
+  const cosMidLat = Math.max(0.15, Math.cos(midLatRad));
+  const matched: NearbyGeoSponsor[] = [];
+
+  for (const sponsor of sponsors) {
+    if (!sponsor || !sponsor.ativo) continue;
+    if (
+      !Number.isFinite(sponsor.lat) ||
+      !Number.isFinite(sponsor.lng) ||
+      sponsor.lat < -90 ||
+      sponsor.lat > 90 ||
+      sponsor.lng < -180 ||
+      sponsor.lng > 180
+    ) {
+      continue;
+    }
+
+    const radius = Math.max(50, Math.min(50000, Number(sponsor.raioMetros) || 500));
+
+    // Fast bounding-box rejection before exact Haversine loop
+    const latMargin = radius / 111320 + 0.0005;
+    const lngMargin = radius / (111320 * cosMidLat) + 0.0005;
+    if (
+      sponsor.lat < bbox.minLat - latMargin ||
+      sponsor.lat > bbox.maxLat + latMargin ||
+      sponsor.lng < bbox.minLng - lngMargin ||
+      sponsor.lng > bbox.maxLng + lngMargin
+    ) {
+      continue;
+    }
+
+    let minDist = Infinity;
+    for (const [ptLat, ptLng] of sampledRoute) {
+      const dist = haversineMeters(sponsor.lat, sponsor.lng, ptLat, ptLng);
+      if (dist < minDist) {
+        minDist = dist;
+        if (minDist <= 10) break;
+      }
+    }
+
+    if (minDist <= radius) {
+      matched.push({
+        ...sponsor,
+        closestDistanceMeters: Math.round(minDist),
+      });
+    }
+  }
+
+  matched.sort((a, b) => a.closestDistanceMeters - b.closestDistanceMeters);
+  return matched;
 }

@@ -28,14 +28,21 @@ import {
   computeElevationGainStep,
   computeInstantPaceSeconds,
   computeLiveGapPaceSeconds,
+  createDefaultLocationProvider,
+  createKmVoiceFeedbackTracker,
+  createScreenWakeLockManager,
   encodePolyline,
   formatClock,
   formatKmDisplay,
   formatPaceDisplay,
   getGpsSignalInfo,
+  HIGH_ACCURACY_GPS_OPTIONS,
   shouldAcceptGpsPoint,
   type GpsPoint,
+  type LocationTrackingProvider,
+  type ScreenWakeLockManager,
 } from '../utils/gpsTracker';
+import { cancelSpeech, unlockAudioForActivity } from '../utils/audio';
 
 interface LiveTrackerModalProps {
   shoes: Shoe[];
@@ -269,7 +276,7 @@ export default function LiveTrackerModal({
 
   // Refs for accurate timer & geolocation callbacks without stale closures
   const phaseRef = useRef<TrackerPhase>('idle');
-  const watchIdRef = useRef<number | null>(null);
+  const locationProviderRef = useRef<LocationTrackingProvider | null>(null);
   const lastAcceptedRef = useRef<GpsPoint | null>(null);
   const refAltitudeRef = useRef<number | null>(null);
   const totalMetersRef = useRef(0);
@@ -280,153 +287,133 @@ export default function LiveTrackerModal({
   const recentSamplesRef = useRef<Array<{ timestamp: number; totalMeters: number }>>([]);
   const lastSplitMetersRef = useRef(0);
   const lastSplitSecRef = useRef(0);
-  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+  const kmVoiceTrackerRef = useRef(createKmVoiceFeedbackTracker());
+  const wakeLockManagerRef = useRef<ScreenWakeLockManager | null>(null);
+
+  if (!locationProviderRef.current) {
+    locationProviderRef.current = createDefaultLocationProvider();
+  }
+  if (!wakeLockManagerRef.current) {
+    wakeLockManagerRef.current = createScreenWakeLockManager(active => {
+      setWakeLockActive(active);
+    });
+  }
 
   useEffect(() => {
     phaseRef.current = phase;
   }, [phase]);
 
   const releaseWakeLock = useCallback(async () => {
-    try {
-      if (wakeLockRef.current) {
-        await wakeLockRef.current.release();
-        wakeLockRef.current = null;
-      }
-    } catch {
-      // ignore release failures
-    } finally {
-      setWakeLockActive(false);
-    }
+    await wakeLockManagerRef.current?.release();
   }, []);
 
   const requestWakeLock = useCallback(async () => {
-    try {
-      if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
-        const sentinel = await navigator.wakeLock.request('screen');
-        wakeLockRef.current = sentinel;
-        setWakeLockActive(true);
-        sentinel.addEventListener('release', () => {
-          wakeLockRef.current = null;
-          setWakeLockActive(false);
-        });
-      }
-    } catch {
-      setWakeLockActive(false);
-    }
+    await wakeLockManagerRef.current?.acquire();
   }, []);
 
   const stopGpsWatch = useCallback(() => {
-    if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
-    }
+    locationProviderRef.current?.stopWatching();
   }, []);
 
   const startGpsWatch = useCallback(() => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    const provider = locationProviderRef.current;
+    if (!provider || !provider.isSupported()) {
       setGpsError(t('liveGps.errUnsupported'));
       return;
     }
-    if (watchIdRef.current !== null) return;
 
     setGpsError('');
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      position => {
-        const { latitude, longitude, altitude, accuracy } = position.coords;
-        setSignalAccuracy(Number.isFinite(accuracy) ? accuracy : null);
-        setGpsError('');
+    provider.startWatching(
+      {
+        onLocation: candidate => {
+          const { accuracy } = candidate;
+          setSignalAccuracy(Number.isFinite(accuracy) ? accuracy : null);
+          setGpsError('');
 
-        if (phaseRef.current !== 'running') {
-          // Still show live preview dot when idle without recording distance
-          if (Number.isFinite(accuracy) && accuracy <= 30 && phaseRef.current === 'idle') {
-            setPoints([
+          if (phaseRef.current !== 'running') {
+            // Still show live preview dot when idle without recording distance
+            if (Number.isFinite(accuracy) && accuracy <= 30 && phaseRef.current === 'idle') {
+              setPoints([candidate]);
+            }
+            return;
+          }
+
+          const check = shouldAcceptGpsPoint(lastAcceptedRef.current, candidate, 30);
+          if (!check.accept) return;
+
+          lastAcceptedRef.current = candidate;
+          const nextTotalMeters = totalMetersRef.current + check.distanceMeters;
+          totalMetersRef.current = nextTotalMeters;
+
+          setTotalMeters(nextTotalMeters);
+          setPoints(prev => [...prev, candidate]);
+
+          // Hysteresis elevation gain tracking (accurately captures gradual sustained climbs)
+          const elevStep = computeElevationGainStep(refAltitudeRef.current, candidate.altitude, 3, 40);
+          refAltitudeRef.current = elevStep.nextRefAltitude;
+          if (elevStep.gainMeters > 0) {
+            elevationGainRef.current += elevStep.gainMeters;
+            setElevationGain(elevationGainRef.current);
+          }
+
+          // Update rolling instant pace window
+          recentSamplesRef.current.push({
+            timestamp: candidate.timestamp,
+            totalMeters: nextTotalMeters,
+          });
+          if (recentSamplesRef.current.length > 60) {
+            recentSamplesRef.current = recentSamplesRef.current.slice(-60);
+          }
+          const computedInstant = computeInstantPaceSeconds(recentSamplesRef.current);
+          if (computedInstant > 0) {
+            setInstantPaceSec(computedInstant);
+          }
+
+          // Automatic 1 km splits
+          const completedKmCount = Math.floor(nextTotalMeters / 1000);
+          const prevCompletedKmCount = Math.floor(lastSplitMetersRef.current / 1000);
+          if (completedKmCount > prevCompletedKmCount) {
+            const nowElapsed = elapsedSecondsRef.current;
+            const lapSec = Math.max(1, Math.round(nowElapsed - lastSplitSecRef.current));
+            const lapDistKm = 1;
+            lastSplitMetersRef.current = completedKmCount * 1000;
+            lastSplitSecRef.current = nowElapsed;
+
+            setLaps(prev => [
+              ...prev,
               {
-                lat: latitude,
-                lng: longitude,
-                altitude: typeof altitude === 'number' ? altitude : null,
-                accuracy,
-                timestamp: position.timestamp || Date.now(),
+                distanceKm: lapDistKm,
+                timeSeconds: lapSec,
+                paceSeconds: lapSec,
               },
             ]);
           }
-          return;
-        }
 
-        const candidate: GpsPoint = {
-          lat: latitude,
-          lng: longitude,
-          altitude: typeof altitude === 'number' ? altitude : null,
-          accuracy,
-          timestamp: position.timestamp || Date.now(),
-        };
-
-        const check = shouldAcceptGpsPoint(lastAcceptedRef.current, candidate, 30);
-        if (!check.accept) return;
-
-        lastAcceptedRef.current = candidate;
-        const nextTotalMeters = totalMetersRef.current + check.distanceMeters;
-        totalMetersRef.current = nextTotalMeters;
-
-        setTotalMeters(nextTotalMeters);
-        setPoints(prev => [...prev, candidate]);
-
-        // Hysteresis elevation gain tracking (accurately captures gradual sustained climbs)
-        const elevStep = computeElevationGainStep(refAltitudeRef.current, candidate.altitude, 3, 40);
-        refAltitudeRef.current = elevStep.nextRefAltitude;
-        if (elevStep.gainMeters > 0) {
-          elevationGainRef.current += elevStep.gainMeters;
-          setElevationGain(elevationGainRef.current);
-        }
-
-        // Update rolling instant pace window
-        recentSamplesRef.current.push({
-          timestamp: candidate.timestamp,
-          totalMeters: nextTotalMeters,
-        });
-        if (recentSamplesRef.current.length > 60) {
-          recentSamplesRef.current = recentSamplesRef.current.slice(-60);
-        }
-        const computedInstant = computeInstantPaceSeconds(recentSamplesRef.current);
-        if (computedInstant > 0) {
-          setInstantPaceSec(computedInstant);
-        }
-
-        // Automatic 1 km splits
-        const completedKmCount = Math.floor(nextTotalMeters / 1000);
-        const prevCompletedKmCount = Math.floor(lastSplitMetersRef.current / 1000);
-        if (completedKmCount > prevCompletedKmCount) {
-          const nowElapsed = elapsedSecondsRef.current;
-          const lapSec = Math.max(1, Math.round(nowElapsed - lastSplitSecRef.current));
-          const lapDistKm = 1;
-          lastSplitMetersRef.current = completedKmCount * 1000;
-          lastSplitSecRef.current = nowElapsed;
-
-          setLaps(prev => [
-            ...prev,
-            {
-              distanceKm: lapDistKm,
-              timeSeconds: lapSec,
-              paceSeconds: lapSec,
-            },
-          ]);
-        }
+          // Automatic 1 km voice feedback (protected against unsupported browsers / audio errors)
+          try {
+            kmVoiceTrackerRef.current.checkAndNotify(
+              nextTotalMeters / 1000,
+              elapsedSecondsRef.current
+            );
+          } catch {
+            // Never interrupt GPS tracking loop
+          }
+        },
+        onError: err => {
+          if (err.code === 'unsupported') {
+            setGpsError(t('liveGps.errUnsupported'));
+          } else if (err.code === 'permission_denied') {
+            setGpsError(t('liveGps.errDenied'));
+          } else if (err.code === 'position_unavailable') {
+            setGpsError(t('liveGps.errUnavailable'));
+          } else if (err.code === 'timeout') {
+            setGpsError(t('liveGps.errTimeout'));
+          } else {
+            setGpsError(t('liveGps.errGeneric'));
+          }
+        },
       },
-      err => {
-        if (err.code === err.PERMISSION_DENIED) {
-          setGpsError(t('liveGps.errDenied'));
-        } else if (err.code === err.POSITION_UNAVAILABLE) {
-          setGpsError(t('liveGps.errUnavailable'));
-        } else if (err.code === err.TIMEOUT) {
-          setGpsError(t('liveGps.errTimeout'));
-        } else {
-          setGpsError(t('liveGps.errGeneric'));
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 2000,
-        timeout: 15000,
-      }
+      HIGH_ACCURACY_GPS_OPTIONS
     );
   }, [t]);
 
@@ -443,28 +430,20 @@ export default function LiveTrackerModal({
     return () => window.clearInterval(timer);
   }, [phase]);
 
-  // Re-acquire Wake Lock when returning from background tab while running
-  useEffect(() => {
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && phaseRef.current === 'running') {
-        void requestWakeLock();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [requestWakeLock]);
-
   // Cleanup GPS + Wake Lock on unmount
   useEffect(() => {
     startGpsWatch();
     return () => {
       stopGpsWatch();
-      void releaseWakeLock();
+      cancelSpeech();
+      wakeLockManagerRef.current?.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleStart = () => {
+    unlockAudioForActivity();
+    kmVoiceTrackerRef.current.reset();
     setStartedAt(new Date());
     activeSegmentStartRef.current = Date.now();
     accumulatedMsRef.current = 0;
@@ -499,6 +478,7 @@ export default function LiveTrackerModal({
   };
 
   const handleResume = () => {
+    unlockAudioForActivity();
     activeSegmentStartRef.current = Date.now();
     // Break segment jump risk by clearing previous accepted point & altitude ref gracefully
     lastAcceptedRef.current = null;

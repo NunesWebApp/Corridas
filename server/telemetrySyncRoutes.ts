@@ -13,6 +13,7 @@ import {
   type DeduplicationCandidate,
   type SanitizedRunRecord,
 } from './runDeduplication.ts';
+import { registerGeoSponsorsRoutes } from './geoSponsorsRoutes.ts';
 
 const INSTALLATION_ID_RE = /^[a-zA-Z0-9-]{16,64}$/;
 const APP_VERSION_RE = /^[0-9a-zA-Z._-]{1,24}$/;
@@ -48,6 +49,8 @@ function parseAppVersion(raw: unknown): string {
 }
 
 export function registerTelemetryAndSyncRoutes(app: Express): void {
+  registerGeoSponsorsRoutes(app);
+
   // PWA installation & presence telemetry ping (supports flushing queued offline pings via `count`)
   app.post('/api/telemetry/ping', async (req: Request, res: Response) => {
     if (!isSameOriginMutation(req)) {

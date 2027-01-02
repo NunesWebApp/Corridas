@@ -489,3 +489,28 @@ export const appSessionLogs = pgTable(
   ]
 );
 
+// Tabela de Patrocinadores Geolocalizados para o mapa pós-treino
+export const geoSponsors = pgTable(
+  'geo_sponsors',
+  {
+    id: serial('id').primaryKey(),
+    nome: text('nome').notNull(),
+    logoUrl: text('logo_url'),
+    lat: doublePrecision('lat').notNull(),
+    lng: doublePrecision('lng').notNull(),
+    raioMetros: integer('raio_metros').default(500).notNull(),
+    tituloOferta: text('titulo_oferta').notNull(),
+    descricaoOferta: text('descricao_oferta').notNull(),
+    linkAcao: text('link_acao'),
+    ativo: boolean('ativo').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_geo_sponsors_ativo').on(table.ativo),
+    index('idx_geo_sponsors_lat_lng').on(table.lat, table.lng),
+    index('idx_geo_sponsors_ativo_lat_lng').on(table.ativo, table.lat, table.lng),
+  ]
+);
+
+

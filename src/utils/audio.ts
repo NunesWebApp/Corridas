@@ -59,19 +59,57 @@ export function setSoundEnabled(enabled: boolean): void {
   }
 }
 
+let speechUnlocked = false;
+
 /**
- * Unlocks Web Audio on the first user gesture so iOS Safari and Android Chrome
- * allow subsequent chimes when saving runs or unlocking achievements.
+ * Primes Web Speech API on a user gesture so mobile browsers (iOS Safari / Android Chrome)
+ * allow subsequent automatic voice cues during a live GPS run.
+ */
+export function unlockSpeechSynthesis(): void {
+  if (typeof window === 'undefined' || speechUnlocked) return;
+  try {
+    if (!('speechSynthesis' in window) || !window.speechSynthesis) return;
+    // Trigger asynchronous voice list loading on Chrome/Safari
+    window.speechSynthesis.getVoices();
+    if (typeof SpeechSynthesisUtterance !== 'undefined' && !window.speechSynthesis.speaking) {
+      const primer = new SpeechSynthesisUtterance('');
+      primer.lang = 'pt-BR';
+      primer.volume = 0;
+      window.speechSynthesis.speak(primer);
+      window.speechSynthesis.cancel();
+    }
+    speechUnlocked = true;
+  } catch {
+    // Gracefully ignore when browser blocks or lacks SpeechSynthesis
+  }
+}
+
+/**
+ * Synchronously unlocks both Web Audio and SpeechSynthesis during an explicit user
+ * action (such as tapping "Iniciar Corrida").
+ */
+export function unlockAudioForActivity(): void {
+  try {
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+  } catch {
+    // Ignore audio context errors
+  }
+  unlockSpeechSynthesis();
+}
+
+/**
+ * Unlocks Web Audio and SpeechSynthesis on the first user gesture so iOS Safari and
+ * Android Chrome allow subsequent chimes and voice feedback.
  */
 export function initAudioUnlock(): () => void {
   if (typeof window === 'undefined' || unlockBound) return () => {};
   unlockBound = true;
 
   const unlock = () => {
-    const ctx = getAudioContext();
-    if (ctx && ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
-    }
+    unlockAudioForActivity();
     cleanup();
   };
 
@@ -87,6 +125,69 @@ export function initAudioUnlock(): () => void {
   window.addEventListener('keydown', unlock, { passive: true });
 
   return cleanup;
+}
+
+/**
+ * Cancels any queued or active speech synthesis safely.
+ */
+export function cancelSpeech(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if ('speechSynthesis' in window && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // Ignore browser speech errors
+  }
+}
+
+/**
+ * Speaks running metrics in Brazilian Portuguese (pt-BR) using the Web Speech API.
+ * Cancels any pending speech before speaking to prevent queue buildup and never throws.
+ */
+export function speakMetricPtBr(
+  text: string,
+  options?: { force?: boolean; rate?: number; pitch?: number; volume?: number }
+): boolean {
+  if (!text || !text.trim()) return false;
+  if (!options?.force && !isSoundEnabled()) return false;
+  if (
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window) ||
+    !window.speechSynthesis ||
+    typeof SpeechSynthesisUtterance === 'undefined'
+  ) {
+    return false;
+  }
+
+  try {
+    const synth = window.speechSynthesis;
+    synth.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'pt-BR';
+    utterance.rate = options?.rate ?? 1.0;
+    utterance.pitch = options?.pitch ?? 1.0;
+    utterance.volume = options?.volume ?? 1.0;
+
+    try {
+      const voices = synth.getVoices();
+      const ptBrVoice =
+        voices.find((v) => v.lang.toLowerCase() === 'pt-br') ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('pt'));
+      if (ptBrVoice) {
+        utterance.voice = ptBrVoice;
+      }
+    } catch {
+      // Fall back to default browser voice for pt-BR
+    }
+
+    synth.speak(utterance);
+    return true;
+  } catch {
+    // Never interrupt GPS tracking if speech fails or permission is denied
+    return false;
+  }
 }
 
 interface ToneSpec {
