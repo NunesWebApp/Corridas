@@ -608,14 +608,17 @@ export function createScreenWakeLockManager(
 
 export interface GeoSponsorPin {
   id: number;
+  sponsorKey?: string;
   nome: string;
+  categoria?: string;
   logoUrl: string | null;
+  ctaUrl?: string | null;
   lat: number;
   lng: number;
-  raioMetros: number;
-  tituloOferta: string;
-  descricaoOferta: string;
-  linkAcao: string | null;
+  raioMetros?: number;
+  tituloOferta?: string;
+  descricaoOferta?: string;
+  linkAcao?: string | null;
   ativo: boolean;
 }
 
@@ -664,12 +667,45 @@ export function computeRouteBoundingBox(
 }
 
 /**
+ * Builds a padded geographic bounding box for `/api/sponsors/nearby`,
+ * guaranteed to stay within global bounds and <= 1.98° span (respecting the API's 2° max).
+ */
+export function buildNearbyQueryBoundingBox(
+  coords: Array<[number, number]>,
+  paddingDegrees = 0.015
+): RouteBoundingBox | null {
+  const raw = computeRouteBoundingBox(coords);
+  if (!raw) return null;
+
+  const safePad = Number.isFinite(paddingDegrees) && paddingDegrees >= 0 ? paddingDegrees : 0.015;
+  let minLat = Math.max(-90, raw.minLat - safePad);
+  let maxLat = Math.min(90, raw.maxLat + safePad);
+  let minLng = Math.max(-180, raw.minLng - safePad);
+  let maxLng = Math.min(180, raw.maxLng + safePad);
+
+  const maxSpan = 1.98;
+  if (maxLat - minLat > maxSpan) {
+    const midLat = (minLat + maxLat) / 2;
+    minLat = Math.max(-90, midLat - maxSpan / 2);
+    maxLat = Math.min(90, midLat + maxSpan / 2);
+  }
+  if (maxLng - minLng > maxSpan) {
+    const midLng = (minLng + maxLng) / 2;
+    minLng = Math.max(-180, midLng - maxSpan / 2);
+    maxLng = Math.min(180, midLng + maxSpan / 2);
+  }
+
+  return { minLat, maxLat, minLng, maxLng };
+}
+
+/**
  * Filters active geolocated sponsors whose (lat, lng) lies within `raioMetros`
- * of any point along the recorded route using the Haversine distance formula.
+ * (or `defaultRadiusMeters` when not specified) of any point along the recorded route using Haversine.
  */
 export function filterSponsorsNearRoute(
   sponsors: GeoSponsorPin[],
-  routeCoords: Array<[number, number]>
+  routeCoords: Array<[number, number]>,
+  defaultRadiusMeters = 1500
 ): NearbyGeoSponsor[] {
   if (!Array.isArray(sponsors) || sponsors.length === 0 || !Array.isArray(routeCoords) || routeCoords.length < 2) {
     return [];
@@ -706,7 +742,10 @@ export function filterSponsorsNearRoute(
       continue;
     }
 
-    const radius = Math.max(50, Math.min(50000, Number(sponsor.raioMetros) || 500));
+    const radius = Math.max(
+      50,
+      Math.min(50000, Number(sponsor.raioMetros) || defaultRadiusMeters)
+    );
 
     // Fast bounding-box rejection before exact Haversine loop
     const latMargin = radius / 111320 + 0.0005;

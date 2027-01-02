@@ -12,6 +12,7 @@ import {
   type AuthenticatedSessionUser,
   type SessionAuthRequest,
 } from './sessionAuth.ts';
+import { registerSponsorsNearbyRoutes } from './sponsorsNearbyRoutes.ts';
 
 const SPONSOR_ID_RE = /^[a-z0-9-]{2,64}$/;
 const INSTALLATION_ID_RE = /^[a-zA-Z0-9-]{16,64}$/;
@@ -225,6 +226,8 @@ async function queryPeriodOverview(startYm: string, endYm: string): Promise<Peri
 }
 
 export function registerSponsorMetricsRoutes(app: Express): void {
+  registerSponsorsNearbyRoutes(app, isAdminSessionUser);
+
   // Public event ingestion endpoint for sponsor impressions & clicks (Diário, Treinador IA & Feed)
   app.post('/api/sponsors/track', async (req: Request, res: Response) => {
     if (!isSameOriginRequest(req)) {

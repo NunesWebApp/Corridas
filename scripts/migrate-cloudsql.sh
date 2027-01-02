@@ -63,12 +63,56 @@ if [[ -z "${DATABASE_URL:-}" && -z "${SQL_HOST:-}" ]]; then
   export SQL_ADMIN_PASSWORD="$DB_PASSWORD"
 fi
 
+MIGRATIONS_DIR="${MIGRATIONS_DIR:-./drizzle}"
+
+run_idempotent_sql_migrations() {
+  if [[ ! -d "$MIGRATIONS_DIR" ]]; then
+    echo "Aviso: diretório de migrações '${MIGRATIONS_DIR}' não encontrado; pulando SQL idempotente."
+    return 0
+  fi
+
+  shopt -s nullglob
+  local sql_files=("${MIGRATIONS_DIR}"/*.sql)
+  shopt -u nullglob
+
+  if [[ ${#sql_files[@]} -eq 0 ]]; then
+    return 0
+  fi
+
+  if [[ -f "${MIGRATIONS_DIR}/meta/_journal.json" ]]; then
+    echo "==> Executando migrações versionadas Drizzle no Cloud SQL (npm run db:migrate)..."
+    npm run db:migrate
+  elif command -v psql >/dev/null 2>&1; then
+    echo "==> Aplicando arquivos SQL idempotentes (IF NOT EXISTS) via psql..."
+    local conn_url="${DATABASE_URL:-}"
+    if [[ -z "$conn_url" && -n "${SQL_HOST:-}" ]]; then
+      export PGHOST="${SQL_HOST}"
+      export PGPORT="${SQL_PORT:-5432}"
+      export PGDATABASE="${SQL_DB_NAME}"
+      export PGUSER="${SQL_ADMIN_USER:-${SQL_USER:-}}"
+      export PGPASSWORD="${SQL_ADMIN_PASSWORD:-${SQL_PASSWORD:-}}"
+    fi
+    for sql_file in "${sql_files[@]}"; do
+      echo "  -> Aplicando ${sql_file}..."
+      if [[ -n "$conn_url" ]]; then
+        psql "$conn_url" -v ON_ERROR_STOP=1 -f "$sql_file"
+      else
+        psql -v ON_ERROR_STOP=1 -f "$sql_file"
+      fi
+    done
+  else
+    echo "==> Aplicando migrações Drizzle (npm run db:migrate)..."
+    npm run db:migrate
+  fi
+}
+
 if [[ "$MODE" == "push" ]]; then
   echo "==> Aplicando schema Drizzle no Cloud SQL (npm run db:push)..."
   npm run db:push
+  echo "==> Garantindo migrações SQL idempotentes (IF NOT EXISTS)..."
+  run_idempotent_sql_migrations
 else
-  echo "==> Executando migrações versionadas Drizzle no Cloud SQL (npm run db:migrate)..."
-  npm run db:migrate
+  run_idempotent_sql_migrations
 fi
 
 echo "==> Banco de dados sincronizado com sucesso!"

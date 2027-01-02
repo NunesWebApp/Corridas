@@ -8,7 +8,6 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { ExternalLink, MapPin, Sparkles, Tag, X } from 'lucide-react';
 import {
-  computeRouteBoundingBox,
   filterSponsorsNearRoute,
   type GeoSponsorPin,
   type NearbyGeoSponsor,
@@ -16,6 +15,7 @@ import {
 
 interface RunRouteSponsorMapProps {
   routeCoords: Array<[number, number]>;
+  sponsors?: GeoSponsorPin[];
   isTrail?: boolean;
   runLabel?: string;
 }
@@ -78,7 +78,7 @@ function createSafeSponsorPinElement(sponsor: NearbyGeoSponsor): HTMLElement {
   wrapper.style.overflow = 'hidden';
   wrapper.style.cursor = 'pointer';
   wrapper.setAttribute('role', 'button');
-  wrapper.setAttribute('aria-label', `Ver oferta de ${sponsor.nome}`);
+  wrapper.setAttribute('aria-label', `Ver detalhes de ${sponsor.nome}`);
 
   if (isSafeLogoUrl(sponsor.logoUrl)) {
     const img = document.createElement('img');
@@ -114,6 +114,7 @@ function createSafeSponsorPinElement(sponsor: NearbyGeoSponsor): HTMLElement {
 
 export default function RunRouteSponsorMap({
   routeCoords,
+  sponsors = [],
   isTrail = false,
   runLabel,
 }: RunRouteSponsorMapProps) {
@@ -121,55 +122,14 @@ export default function RunRouteSponsorMap({
   const mapInstanceRef = useRef<L.Map | null>(null);
   const sponsorLayerRef = useRef<L.LayerGroup | null>(null);
 
-  const [rawSponsors, setRawSponsors] = useState<GeoSponsorPin[]>([]);
   const [selectedSponsor, setSelectedSponsor] = useState<NearbyGeoSponsor | null>(null);
 
-  const bbox = useMemo(() => computeRouteBoundingBox(routeCoords), [routeCoords]);
-
   const nearbySponsors = useMemo(
-    () => filterSponsorsNearRoute(rawSponsors, routeCoords),
-    [rawSponsors, routeCoords]
+    () => filterSponsorsNearRoute(sponsors, routeCoords),
+    [sponsors, routeCoords]
   );
 
-  // Fetch active geolocated sponsors silently — failures never block map rendering
-  useEffect(() => {
-    if (!bbox) {
-      setRawSponsors([]);
-      return;
-    }
-
-    const controller = new AbortController();
-    const params = new URLSearchParams({
-      minLat: bbox.minLat.toFixed(6),
-      maxLat: bbox.maxLat.toFixed(6),
-      minLng: bbox.minLng.toFixed(6),
-      maxLng: bbox.maxLng.toFixed(6),
-      paddingMeters: '2500',
-    });
-
-    void (async () => {
-      try {
-        const res = await fetch(`/api/sponsors/geo?${params.toString()}`, {
-          method: 'GET',
-          signal: controller.signal,
-          headers: { Accept: 'application/json' },
-        });
-        if (!res.ok) return;
-        const data = (await res.json()) as { ok?: boolean; sponsors?: GeoSponsorPin[] };
-        if (Array.isArray(data?.sponsors)) {
-          setRawSponsors(data.sponsors);
-        }
-      } catch {
-        // Silent fallback: keep rendering the route map normally with no sponsors
-      }
-    })();
-
-    return () => {
-      controller.abort();
-    };
-  }, [bbox]);
-
-  // Initialize Leaflet street map + route polyline
+  // Initialize Leaflet street map + route polyline immediately (never waits for API)
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container || routeCoords.length < 2) return;
@@ -366,7 +326,7 @@ export default function RunRouteSponsorMap({
                 <div className="min-w-0">
                   <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-blue-600">
                     <Sparkles className="w-3 h-3" />
-                    Benefício do Trajeto
+                    {selectedSponsor.categoria || 'Parceiro no Trajeto'}
                   </span>
                   <h3
                     id="geo-sponsor-offer-title"
@@ -383,7 +343,7 @@ export default function RunRouteSponsorMap({
               <button
                 type="button"
                 onClick={() => setSelectedSponsor(null)}
-                aria-label="Fechar oferta do patrocinador"
+                aria-label="Fechar detalhes do patrocinador"
                 className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -393,10 +353,16 @@ export default function RunRouteSponsorMap({
             <div className="rounded-2xl bg-blue-50/80 border border-blue-200/80 p-3.5 space-y-1.5">
               <div className="text-xs font-extrabold text-blue-950 flex items-center gap-1.5">
                 <Tag className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                <span>{selectedSponsor.tituloOferta}</span>
+                <span>
+                  {selectedSponsor.tituloOferta ||
+                    (selectedSponsor.categoria
+                      ? `${selectedSponsor.categoria} • Parceiro Oficial`
+                      : 'Parceiro Corridas de Rua')}
+                </span>
               </div>
               <p className="text-xs text-slate-700 leading-relaxed">
-                {selectedSponsor.descricaoOferta}
+                {selectedSponsor.descricaoOferta ||
+                  `Ponto de apoio e parceria próximo ao seu percurso (${selectedSponsor.closestDistanceMeters} m).`}
               </p>
             </div>
 
@@ -408,17 +374,21 @@ export default function RunRouteSponsorMap({
               >
                 Fechar
               </button>
-              {isSafeActionUrl(selectedSponsor.linkAcao) && (
-                <a
-                  href={selectedSponsor.linkAcao}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-                >
-                  <span>Aproveitar Oferta</span>
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                </a>
-              )}
+              {(() => {
+                const actionUrl = selectedSponsor.ctaUrl || selectedSponsor.linkAcao;
+                if (!isSafeActionUrl(actionUrl)) return null;
+                return (
+                  <a
+                    href={actionUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                  >
+                    <span>Conhecer Parceiro</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  </a>
+                );
+              })()}
             </div>
           </div>
         </div>

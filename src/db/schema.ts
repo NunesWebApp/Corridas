@@ -18,6 +18,7 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  varchar,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable(
@@ -512,5 +513,27 @@ export const geoSponsors = pgTable(
     index('idx_geo_sponsors_ativo_lat_lng').on(table.ativo, table.lat, table.lng),
   ]
 );
+
+// Tabela Normalizada de Patrocinadores Geolocalizados (vinculada por sponsor_key com sponsor_events)
+export const sponsors = pgTable(
+  'sponsors',
+  {
+    id: serial('id').primaryKey(),
+    sponsorKey: varchar('sponsor_key', { length: 64 }).notNull().unique(),
+    nome: varchar('nome', { length: 120 }).notNull(),
+    categoria: varchar('categoria', { length: 80 }).notNull(),
+    logoUrl: text('logo_url'),
+    ctaUrl: text('cta_url'),
+    lat: doublePrecision('lat').notNull(),
+    lng: doublePrecision('lng').notNull(),
+    ativo: boolean('ativo').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_sponsors_ativo_lat_lng').on(table.ativo, table.lat, table.lng),
+  ]
+);
+
 
 

@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X, Clock, Mountain, Heart, Footprints, Share2, Edit3, TrendingUp, ExternalLink, Zap, Activity, MapPin } from 'lucide-react';
 import { Run } from '../App';
 import { RunPhoto } from '../utils/photoStore';
 import { computeHeartRateZones, computePaceZones, getHrZoneIndexForBpm } from '../utils/runZones';
 import { decodePolylineCoords } from '../utils/feed';
+import { buildNearbyQueryBoundingBox, type GeoSponsorPin } from '../utils/gpsTracker';
 import RunRouteSponsorMap from './RunRouteSponsorMap';
 
 type DevicePlatform = 'ios' | 'android' | 'web';
@@ -279,6 +280,59 @@ export default function RunSplitsModal({
     }
   }, [validRouteCoords]);
 
+  const [nearbySponsorPins, setNearbySponsorPins] = useState<GeoSponsorPin[]>([]);
+
+  // Asynchronous non-blocking fetch for nearby sponsors with 6-second AbortController timeout
+  // (tolerates Cloud SQL cold starts / network failures by silently omitting pins)
+  useEffect(() => {
+    const queryBbox = buildNearbyQueryBoundingBox(validRouteCoords, 0.015);
+    if (!queryBbox) {
+      setNearbySponsorPins([]);
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, 6000);
+
+    const params = new URLSearchParams({
+      minLat: queryBbox.minLat.toFixed(6),
+      maxLat: queryBbox.maxLat.toFixed(6),
+      minLng: queryBbox.minLng.toFixed(6),
+      maxLng: queryBbox.maxLng.toFixed(6),
+    });
+
+    void (async () => {
+      try {
+        const res = await fetch(`/api/sponsors/nearby?${params.toString()}`, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { ok?: boolean; sponsors?: GeoSponsorPin[] };
+        if (!cancelled && Array.isArray(data?.sponsors)) {
+          setNearbySponsorPins(data.sponsors);
+        }
+      } catch {
+        // Silent resilience: omit sponsor pins if Cloud SQL times out (>6s) or fails
+        if (!cancelled) {
+          setNearbySponsorPins([]);
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [validRouteCoords]);
+
   if (!run) return null;
 
   const brDate = run.date.split('-').reverse().join('/');
@@ -434,6 +488,7 @@ export default function RunSplitsModal({
           <div className="space-y-2">
             <RunRouteSponsorMap
               routeCoords={validRouteCoords}
+              sponsors={nearbySponsorPins}
               isTrail={isTrailActivity}
               runLabel={`${run.distance.toFixed(2).replace('.', ',')} km`}
             />
